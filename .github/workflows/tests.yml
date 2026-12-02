@@ -29,7 +29,7 @@ jobs:
           node --check pilot/preview.mjs
           node --check pilot/terminals.mjs
           bash -n pilot/install.sh pilot/watchdog.sh web/stage-snapshot.sh
-          python3 -m py_compile pilot/github_broker.py pilot/muse_relay.py pilot/setup_github_broker.py
+          python3 -m py_compile pilot/github_broker.py pilot/muse_relay.py pilot/setup_github_broker.py pilot/check_pi_vm_credential.py
 
       - name: Python tests (broker, relay, setup, watchdog)
         run: |
@@ -104,17 +104,13 @@ jobs:
         run: node --test client/src/*.test.mjs server/src/*.test.mjs web/*.test.mjs
 
   pilot:
-    # The pilot session-lifecycle suite needs @muse-code/sdk, which is a
-    # normal npm dependency of pilot/ (unlike the root space-sdk, a local
-    # platform tarball — that is why typecheck is not in CI).
+    # The pilot talks to a deterministic Pi RPC fixture; no SDK, model API,
+    # or provider credentials are needed in CI.
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: "24"
-      - name: Install pilot dependencies
-        working-directory: pilot
-        run: npm ci --no-audit --no-fund
-      - name: Pilot recovery tests
-        run: node --test pilot/recovery.test.mjs
+      - name: Pi RPC and pilot recovery tests
+        run: node --test pilot/recovery.test.mjs pilot/pi-tool-results.test.mjs pilot/pi-vm-policy.test.mjs

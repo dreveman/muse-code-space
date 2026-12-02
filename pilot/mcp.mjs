@@ -1,49 +1,9 @@
-// Code Space's MCP server: native tools for agent-to-agent messaging.
-//
-// muse serve sessions get no native peer messaging (muse 1.4 registers
-// session-message targets for TUI sessions only), so the pilot gives every
-// session it starts or resumes a per-session MCP server through MSP's
-// `config.mcpServers` (transport streamableHttp, URL /mcp/<token>). The
-// token identifies the calling agent, so a tool call always knows who's
-// sending. Tools: send_message, list_agents.
-//
-// Minimal streamable-HTTP MCP: POST JSON-RPC, answered with plain JSON
-// (no SSE stream; GET is 405), which the spec allows for servers that don't
-// push notifications.
-
-// Muse presents these as mcp__code_space__send_message / list_agents.
-// When GitHub integration is set up, the same server also offers the
-// github_* tools from githubTools.mjs (gated per request, so enabling
-// GitHub later needs no session restart).
+// Session-scoped Code Space MCP tools for Pi companions. The pilot mints
+// a distinct loopback URL per worker and binds calls to that companion.
 import { GITHUB_TOOLS, isGitHubTool } from "./githubTools.mjs";
 import { capturePreviewScreenshot } from "./preview.mjs";
 
-export const MCP_SERVER_NAME = "code-space";
-
-// Built-in messaging is mandatory. A version/configuration of muse serve
-// that does not grant sessionMcp is not a supported Code Space pilot: refuse
-// to boot rather than silently creating agents without messaging tools.
-export function requireSessionMcp(initializeResult) {
-  if (!initializeResult?.grantedCapabilities?.includes("sessionMcp")) {
-    throw new Error("Muse serve did not grant sessionMcp. Code Space requires a Muse Code version/configuration that grants per-session MCP (initialize.grantedCapabilities must contain sessionMcp). Update Muse Code before starting the pilot.");
-  }
-}
-
-export function attachSessionMcp(method, params, baseUrl, mintToken = () => crypto.randomUUID()) {
-  if ((method !== "session/start" && method !== "session/resume") || !params || typeof params !== "object") {
-    return { params, token: null };
-  }
-  const token = mintToken();
-  const config = sessionMcpConfig(baseUrl, token);
-  return {
-    params: {
-      ...params,
-      config: { ...params.config, mcpServers: { ...params.config?.mcpServers, ...config.mcpServers } },
-    },
-    token,
-  };
-}
-
+const MCP_SERVER_NAME = "code-space";
 const SUPPORTED_PROTOCOL_VERSIONS = ["2025-06-18", "2025-03-26", "2024-11-05"];
 
 export const MCP_TOOLS = [
@@ -244,13 +204,4 @@ export async function handleMcpRequest(token, message, deps) {
     return rpcError(id, -32602, `unknown tool: ${name}`);
   }
   return rpcError(id, -32601, `method not found: ${method}`);
-}
-
-/** The per-session MCP config injected into session/start and session/resume. */
-export function sessionMcpConfig(baseUrl, token) {
-  return {
-    mcpServers: {
-      [MCP_SERVER_NAME]: { transport: "streamableHttp", url: `${baseUrl}/mcp/${token}`, mode: "required" },
-    },
-  };
 }

@@ -22,8 +22,8 @@ The other 15 catalog entries (Pip, Juno, Milo, Ziggy, Bea, Kit, Luna, Otto, Iris
 - Card and portrait idle images have separate required slots: `cardIdle` and `portraitIdle`. `card-still.png` supplies the full-body `cardStill` fallback; `still.png` supplies the portrait fallback used when motion is disabled and for archived tasks. These stills match the first frame of their respective idle animations.
 - All animation backgrounds use RGB (248, 248, 248), the nearest 8-bit value to 0.973 per channel. Idle and Working loop; wake-up plays once and finishes on the portrait idle pose.
 - Both idle views include gentle head and upper-body movement with the existing blinks. Full-body feet and contact shadows stay planted. Pip wakes with a brief left–right head shake; other companions retain their gentle eye-opening wake-up.
-- Twelve companions prefer `muse-spark-1.3`, with the existing catalog fallback. Nova, Bea, Iris, and Ember require `muse-wonder-1.0`; Kit, Luna, Otto, and Sage require `muse-wonder-full-1.0`. Effort settings span minimal, low, medium, high, xhigh, and max.
-- The pilot's live `/models` catalog is already filtered by payment and entitlement. A missing required model shows **Upgrade required** with a link to [Muse Model API billing](https://dev.meta.ai/billing). Wonder companions never fall back to another model. A failed catalog read means access is unknown, not that an upgrade is required.
+- Built-in companions use Pi’s default model and keep their own effort preferences. Pi constrains effort to levels supported by the selected model.
+- Custom companions can pin an exact provider/model ID from Pi’s live catalog. A missing pin never silently falls back to a different model.
 - The client refreshes model access while open and when returning from billing. Server actions recheck live access before creating or assigning a paid companion; paid starts, turns, and task restoration also check the saved model. Existing tasks keep their stored model and effort until handed over.
 
 ## Task assignment

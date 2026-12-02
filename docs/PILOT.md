@@ -1,109 +1,58 @@
-# Pilot (backend) — source of truth: `pilot/` in this repo
+# Code Space pilot
 
-The pilot is the Node service that owns one long-lived `muse serve` process
-and exposes it to the app worker over localhost HTTP (`127.0.0.1:18791`).
-The credential relay lets the CLI reach api.meta.ai through this VM's egress
-proxy (`127.0.0.1:18790`). Everything needed to install them lives here;
-the runtime dir only holds state, logs, and `node_modules`.
+The pilot exposes the existing localhost HTTP API and starts one Pi RPC
+process per active companion. Pi owns model/provider configuration, credentials,
+context and session storage. The pilot has no npm dependencies and does not
+start Muse or a model credential relay.
 
-| Repo file | Deploys to | Purpose |
-|---|---|---|
-| `pilot/pilot.mjs` | `<runtime>/pilot.mjs` | pilot daemon (`@muse-code/sdk` ↔ a Muse CLI that grants `sessionMcp`) |
-| `pilot/package.json`, `package-lock.json` | `<runtime>/` | pinned deps (`npm ci` at install) |
-| `pilot/terminals.mjs`, `pilot/pty_bridge.py` | `<runtime>/` | UI terminals: shells on a PTY in session workspaces (stdlib Python, no native deps) |
-| `pilot/files.mjs` | `<runtime>/` | Bounded read-only file tabs under a session workspace |
-| `pilot/muse_relay.py` | `<runtime>/muse_relay.py` | credential relay (vendored, see below) |
-| `pilot/github_broker.py` | `<runtime>/github_broker.py` | GitHub credential broker (see GitHub broker below) |
-| `pilot/repoSetup.mjs` | `<runtime>/repoSetup.mjs` | Repo picker: list broker-visible repos, clone a pick into a new workspace |
-| `pilot/watchdog.sh` | `<runtime>/watchdog.sh` | cron watchdog, single-supervisor rule |
-| `pilot/systemd/muse-code-space-pilot.service` | `/etc/systemd/system/` | project pilot unit (`@PILOT_DIR@` etc.) |
-| `pilot/systemd/muse-code-space-relay.service` | `/etc/systemd/system/` | project relay unit (configurable port) |
-| `pilot/systemd/muse-code-space-github-broker.service` | `/etc/systemd/system/` | GitHub broker unit (configurable port) |
-| `pilot/install.sh` | — | agent-run installer |
-| `pilot/recovery.test.mjs` | `<runtime>/` | `node --test` regression suite |
+## Run or install
 
-## Install (for an agent on a Muse VM)
+- Local standalone app: see [Pi extension setup](PI_EXTENSION.md).
+- Pilot alone: run `node pilot/pilot.mjs` with a recent Node.js and `pi` on
+  PATH. Set `MUSE_CODE_SPACE_PI_BIN` to select a specific executable. Optional
+  overrides: `MUSE_CODE_SPACE_PILOT_PORT` (default 18791),
+  `MUSE_CODE_SPACE_PILOT_STATE_DIR`, and `MUSE_CODE_SPACE_WORKSPACES`.
+- Muse VM deployment: follow [the VM installation guide](INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md).
+  `pilot/install.sh [--runtime=DIR] [--no-enable] [--no-cron]` deploys the
+  pilot in `--vm` mode; install a platform-approved Pi build first. Optional
+  host-local runtime overrides belong in `pi.env` (mode 0600). Do not use
+  the systemd installer for a local extension test. The Pi pilot does not
+  stop or remove a previously installed Muse relay.
+- `--vm` (or `MUSE_CODE_SPACE_VM_MODE=1` for a standalone test) only lists
+  models whose provider ID, exact base URL, and API match the VM allowlist
+  and for which Secure Vault issuance can be verified. Without the policy
+  or eligible credentials, the pilot is healthy with an empty `/models`
+  response. App starts are rejected before allocating a workspace. Existing
+  companion turns recheck model eligibility before inference.
 
-```
-pilot/install.sh [--runtime DIR] [--no-enable] [--no-cron]
-```
+## Sessions and models
 
-Checks prerequisites (node, python3, the selected Muse binary,
-auth), then copies code into
-`~/workspace/muse-code-space-pilot` without touching `state/` or logs.
-It renders and enables both units, installs the 2-minute watchdog cron, and
-verifies both ports. Re-runnable. Needs root
-for the unit step (or pass `--no-enable` and supervise via cron).
-
-Both units load the install-time proxy capture (`proxy.env`, mode 600) so the
-relay *and* `muse serve` sessions inherit the VM's egress proxy — without it,
-`git`/`curl` in agent shells and UI terminals fail with TLS errors. The pilot
-also fills any missing proxy vars at startup from that file (then
-`/etc/environment`), so watchdog/direct starts work too; explicit environment
-always wins and proxy-less hosts are unaffected.
-
-New sessions with no explicit workspace use `~/workspace/code/<short-token>`.
-`MUSE_CODE_SPACE_WORKSPACES` overrides the parent. Existing sessions stay in
-their saved `workspaceRoot`; the installer does not move workspaces.
-
-Prerequisites the installer will NOT create (human/owner steps):
-- A Muse CLI that grants **`sessionMcp`** during MSP initialize and accepts
-  required per-session MCP servers. If `MUSE_CODE_SPACE_MUSE_BIN` is unset,
-  the installer downloads the launcher from `https://api.meta.ai/muse-launcher.sh`,
-  runs it once to fetch the latest CLI, and pins a copy at
-  `~/.local/bin/muse-pilot` (a name the launcher won't auto-update or prune).
-  Set `MUSE_CODE_SPACE_MUSE_BIN` to use a different verified binary instead.
-  The installer writes this path into the systemd unit
-  (previously it checked one binary but ran another).
-  The pilot fails to boot with an actionable error if the grant is missing;
-  no agent can run without its built-in `mcp__code_space__send_message` tool.
-  The installer checks the installed SDK version against `pilot/package.json`
-  and waits for `/health` to report ready after session reconciliation (which
-  needs the pilot's HTTP MCP endpoint listening).
-  Run with `--disable-sandbox` (bwrap can't mount /proc in this container).
-- `~/.config/muse-code-space-pilot/muse/auth.json` — CLI credentials.
-
-## Restart recovery
-
-- The transcript file is the session. On boot, `resumeAll()` retries each
-  registry id (aliased live id first, then original); on failure it calls
-  `recoverSession()`: same workspace/model, new backend session, compact
-  context from `state/events-<id>.jsonl` held as a seed and **prepended to
-  the next user turn** (never auto-run on boot), plus a resume notice in the
-  transcript. IDs stay stable from the app's perspective via
-  `state/aliases.json`; the registry is keyed by stable id.
-- `POST /sessions/:id/recover` covers turns submitted mid-restart; the app
-  surfaces failed turns and retries `unknown session` turn errors.
-- `POST /sessions/:id/tools/output` proxies bounded, read-only
-  `item/readOutput` pages for a tool's stored output or structured patch.
-  The app action first verifies that the event and DB-stored ref belong to
-  the session. Full raw output is fetched only after **Show all**; patches
-  load when an expanded edit row enters the visible transcript.
-- `POST /sessions/:id/files/read` serves the **current** on-disk file for a
-  read-only side-panel tab. The session's saved pilot workspace is the only
-  root; only relative regular files are accepted, symlink components are
-  refused, and UTF-8 output is capped at 256 KiB / 10,000 lines. The app
-  action checks the owner and resolves the pilot session ID first. This is
-  deliberately separate from historical tool output and never writes files.
-- **Relay diagnostics in the UI:** the hamburger menu's Debug section can
-  show a bounded relay log via `getRelayDebug` → pilot `/debug/relay` → the
-  relay's loopback `/__code_space/diagnostics`. It records method, safe path
-  category (never a URL query), HTTP status, elapsed time, byte counts and
-  failure stage/type. No bodies, credential values, raw headers or exception
-  messages are stored. The owner-only app action hides this from other
-  viewers. The in-memory history holds the last 100 outcomes and resets on
-  relay restart; the UI shows when collection started. Relay
-  `/__code_space/health` is local liveness; it does not prove
-  that auth, proxy egress or the model API succeeds. Use a real disposable
-  turn to validate the full chain.
-- **First turns queued during an outage:** the app DB keeps the first prompt
-  and tries `recoverPendingAgents` while the UI is open (or when reopened).
-  A DB retry lease expires if the worker dies. The pilot persists the app's
-  stable `workspaceName` and the accepted first `turnId`; repeated
-  `POST /sessions` requests reuse the same session/turn instead of creating
-  duplicates when a response is lost. An explicit rejection fails visibly,
-  with a Retry start button. See `docs/LOCAL_DEVELOPMENT.md` restart tests
-  8–9.
+- `GET /models` reads Pi's available models and returns provider-qualified
+  IDs, so identical model IDs from different providers remain distinct. The
+  built-in personas leave the model to Pi; a custom companion can pin a listed model.
+- Pi state lives under `<state>/pi-v1/`. It is separate from old Muse
+  state, which is neither loaded nor deleted. Active workers open the Pi
+  session by stable ID and workspace. After a restart, the pilot restores
+  event cursors at boot and opens Pi sessions lazily on the next turn.
+- Polling and SSE expose sequenced transcript events. Prompt admission is
+  separate from completion; `agent_settled` closes a turn after retries and
+  compaction. Interrupts use Pi's abort. In-flight work is not automatically
+  replayed on restart. Code Space provides its messaging and optional GitHub
+  tools through a session-scoped Pi MCP registration.
+- The companion extension supplies `AskUserQuestion` independently of global
+  Pi packages. One call can ask multiple questions, give options with
+  descriptions and text previews, constrain multi-select, or accept free
+  text. Code Space shows the existing question card and records the answers
+  in the transcript. Skipping does not imply consent.
+- Confirmed Pi writes appear in Owned files. The transcript shows the
+  submitted body when small enough to retain, and fetches applied edit
+  patches from the tool result on demand. Text reads retain source line
+  numbers; complete skill reads have a Markdown view. Recognized Pi `grep`
+  results use the search view when that tool is available.
+- The companion's `write_todos` tool adds a checklist snapshot to the
+  transcript. It does not launch or track subagents.
+- A file tab reads the current workspace file, not historical tool output.
+  Both file reads and paginated tool output stay scoped to their session.
 
 ## Repo picker (clone before the first turn)
 
@@ -149,18 +98,11 @@ Commits are always local `git commit` — the GitHub tools never create
 commits through the API (`github_create_pr` requires an already-pushed
 branch).
 
-## Supervision rules (learned from the 2026-09-30 incident)
+## Supervision
 
-- Exactly one supervisor per port: with the unit installed, manage ONLY via
-  systemctl — the watchdog never direct-starts a unit-managed service.
-- The relay is a first-class service now (own unit, `After`/`Wants` from the
-  pilot unit, covered by the watchdog health check).
-- `muse serve` gets the configured relay URL from
-  `~/.config/muse-code-space-pilot/muse/settings.json`. The installer creates
-  it only when absent and never overwrites existing settings.
-- Off the VM (e.g. a Mac on AI Gateway) there is no relay: run the pilot
-  with `MUSE_CODE_SPACE_RELAY_URL=none` to disable startup, turn and health
-  relay checks (`"relay": "disabled"`).
+Manage a systemd installation through systemctl; otherwise use the Pi
+extension or a foreground pilot. Run one supervisor per port. The optional
+GitHub broker is independent of Pi provider credentials.
 
 ## GitHub broker
 
@@ -201,10 +143,3 @@ reports `github_broker` beside `relay` (informational; never flips `ok`),
 and the watchdog recovers the broker unit like the other two. With the
 broker down, git/gh fail fast against loopback — the sentinel is never sent
 to real GitHub. Verify with `python3 -m unittest pilot/test_github_broker.py`.
-
-## Vendored file
-
-`muse_relay.py` is maintained here in the repo; its local port option and
-bounded, redacted UI diagnostics are the source of truth. Verify with
-`python3 -m unittest pilot/test_muse_relay.py` and
-`python3 -m py_compile pilot/muse_relay.py` before installing.

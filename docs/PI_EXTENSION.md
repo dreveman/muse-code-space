@@ -29,18 +29,24 @@ pi -e .
 1. **Starts the Pilot & Web UI on demand (`/code-space start`):**
    - Stays idle on `session_start` by default so the extension can remain
      installed globally without spawning background processes until you want it.
-   - Running `/code-space start` installs `pilot/` dependencies if needed,
-     starts `pilot/pilot.mjs` (`MUSE_CODE_SPACE_RELAY_URL=none`, using the
-     host's native `muse serve` binary) and the standalone web server, and
-     prints the full URL (`http(s)://<hostname>:<port>/?token=<token>`).
+   - Running `/code-space start` starts the Pi pilot and standalone web
+     server, then prints the authenticated URL. Pi is both the assistant
+     and the companion harness, with a separate worker process per companion.
+     Use a current Pi with RPC and MCP support, at least one configured
+     provider, and Bun plus the root app dependencies for the web server.
+   - For an existing install, run `/code-space restart`. The Pi pilot uses
+     fresh state and the extension opens `app-pi.db`; old Muse sessions and
+     transcripts are neither loaded nor deleted.
    - Visiting that URL sets an `HttpOnly` cookie so your desktop or phone
      browser stays authenticated across reloads.
 2. **Acts as the Muse Assistant (`@Jolly`):**
    - Registers your user name (`user_name`) and assistant name via
      `setAssistantIdentity`.
-   - Polls `/assistant/inbox` (`readMuseMessages`) and delivers messages from
-     companions (`mcp__code_space__send_message`) or `@` mentions in the Web UI
-     into your active `pi` session as new turns.
+   - Polls `readMuseMessages` and brings companion messages or Web UI `@`
+     mentions into the Pi session that most recently ran `/code-space start`
+     or `/code-space restart`. Other Pi sessions (including `/code-space status`)
+     do not claim the inbox. Run `/code-space start` in a new Pi session to
+     move the assistant there without restarting the web service.
    - Automatically generates concise task summaries for newly started companion
      conversations.
 3. **Registers `muse_code_space_*` Tools in Pi:**
@@ -69,18 +75,20 @@ pi -e .
 | `MUSE_CODE_SPACE_USER_NAME` | `$USER` | User name shown in the Welcome Card greeting |
 | `MUSE_CODE_SPACE_AUTO_START` | `false` | Set `true` to auto-start pilot/web on `session_start` |
 
-## Passing Environment Variables to the Pilot & `muse serve`
+## Passing Environment Variables to the Pilot and Pi
 
-Any environment variable passed to the pilot is inherited by `muse serve` (for
-example, `MUSE_BASE_URL`). You can supply environment variables in three ways:
+The pilot passes its environment to companion Pi processes. Use Pi’s normal
+model configuration and provider authentication. `MUSE_CODE_SPACE_PI_BIN`
+selects a specific executable; otherwise the pilot uses `pi` on PATH. You can
+supply overrides in three ways:
 
 1. **Inline via `/code-space start` or `/code-space env` (persisted across sessions):**
    ```text
-   /code-space start MUSE_BASE_URL=https://...
+   /code-space start MUSE_CODE_SPACE_PI_BIN=/path/to/pi
    ```
    or:
    ```text
-   /code-space env MUSE_BASE_URL=https://...
+   /code-space env MUSE_CODE_SPACE_PI_BIN=/path/to/pi
    /code-space restart
    ```
    These are saved to `~/.local/share/muse-code-space/pilot.env` (use

@@ -37,10 +37,10 @@ freely via edit.
 
 ## Pilot (backend)
 
-The `muse serve` pilot and credential relay that back this app's sessions
-are sourced from `pilot/` in this repo and installed with
-`pilot/install.sh` — see [docs/PILOT.md](docs/PILOT.md) for installation
-and restart recovery. Never edit the live
+The Pi RPC pilot that backs this app's sessions is sourced from `pilot/`
+and installed with `pilot/install.sh`. The VM installer starts with no
+approved models; see [the VM install guide](docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md)
+and [docs/PILOT.md](docs/PILOT.md) for setup and recovery. Never edit the live
 copies under `~/workspace/muse-code-space-pilot` directly; change the repo
 and reinstall. Sessions' GitHub access goes through the loopback broker in
 `pilot/github_broker.py` (sentinel in sessions, real credential only at the

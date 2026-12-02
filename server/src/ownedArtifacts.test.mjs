@@ -25,6 +25,15 @@ test("only a byte- and path-confirmed write owns a safe relative workspace file"
   ]) assert.equal(confirmedWritePath(bad, root), null);
 });
 
+test("Pi writes own files only with pilot confirmation inside the session workspace", () => {
+  const pi = { tool: "write", status: "completed", args: '{"path":"notes.txt"}', output: "Successfully wrote to notes.txt",
+    writtenFile: { path: `${root}/notes.txt`, byteLen: 200000 } };
+  assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify(pi)), root), "notes.txt");
+  assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify({ ...pi, writtenFile: undefined })), root), null);
+  assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify({ ...pi, writtenFile: { path: "../elsewhere", byteLen: 3 } })), root), null);
+  assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify({ ...pi, status: "failed" })), root), null);
+});
+
 test("durable tool rows dedupe newest writes and never infer ownership from reads or edits", () => {
   const rows = [row(details("src/new.ts", "new")), row(details("src/old.ts", "old")),
     row(details("src/new.ts", "earlier")), row(details("read.ts", "x", `${root}/read.ts`, {tool:"read_file"})),

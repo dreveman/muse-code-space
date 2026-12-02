@@ -1,15 +1,9 @@
 # Muse Code Space
 
-Your personal Muse assistant knows your interests, your projects, and why they
-matter to you. Muse Code Space puts that understanding to work: your assistant
-can help you develop and maintain software by supervising and coordinating Muse
-Code agents running on your Muse VM. You can hand off several tasks, see which
-agents are making progress or need help, and return to the work without hunting
-through terminal windows or losing the thread.
-
-Think of it as a small control room for the people and agents building software
-together—not a replacement for your editor. Muse can stay in the loop while
-you focus on decisions that actually need you.
+Code Space is a web interface for coding companions powered by the Pi harness.
+Run tasks in parallel, keep their workspaces and conversations separate, and
+choose from the models and providers configured in Pi. The optional Pi
+assistant can coordinate companions and receive their messages.
 
 ## What you can do
 
@@ -30,29 +24,21 @@ you focus on decisions that actually need you.
 - **Work from desktop or phone.** Resizable panes fit a transcript and terminal
   side by side on desktop; smaller screens keep each view focused.
 
-## Install with your Muse assistant
+## Run locally with Pi
 
-Give your Muse assistant this prompt:
+From this checkout, run `pi -e .`, then enter `/code-space start` in Pi and
+open the URL it prints. Choose a companion and send a prompt. Built-in
+companions use Pi’s configured default. Custom companions can pin a model.
 
-> Install the Code Space web app (a sidebar for supervising Muse Code agents)
-> and its pilot backend on this VM: clone
-> `https://github.com/dreveman/muse-code-space.git` into
-> `~/workspace/github/dreveman/muse-code-space`, then follow
-> `docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md` for installation and operation.
+This version starts fresh: it does not import or resume Muse sessions. It
+uses a separate local database and does not delete old transcripts or workspaces.
 
-For a reinstall from an existing checkout (source already at
-`~/workspace/github/dreveman/muse-code-space`):
-
-> Reinstall the Code Space web app and its pilot backend on this VM from the
-> existing checkout at `~/workspace/github/dreveman/muse-code-space`, following
-> `docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md`. Do not delete and recreate the
-> artifact; update it in place.
-
-The guide covers setup, safe updates, and day-to-day operation.
+See [Pi extension setup](docs/PI_EXTENSION.md) for prerequisites and configuration.
 
 ## More information
 
-- [Muse assistant install guide](docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md)
+- [Pi extension setup](docs/PI_EXTENSION.md)
+- [Muse VM installation and model credential setup](docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md)
 - [Local development](docs/LOCAL_DEVELOPMENT.md)
 - [Pilot and restart recovery](docs/PILOT.md)
 - [Live testing](docs/LIVE_TESTING.md)

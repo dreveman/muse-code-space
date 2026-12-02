@@ -10,7 +10,7 @@ export const ToolUserInputView = memo(function ToolUserInputView({ preview }: { 
     <div className="tool-user-input">
       <div className="tool-diff-caption">
         {preview.total} {preview.total === 1 ? "question" : "questions"}
-        {preview.answered > 0 ? ` · ${preview.answered} answered` : " · waiting for your answer"}
+        {preview.answered > 0 ? ` · ${preview.answered} answered` : preview.unanswered ? " · not answered" : " · waiting for your answer"}
       </div>
       {preview.questions.map((question) => (
         <div key={question.id} className="tool-user-input-question">

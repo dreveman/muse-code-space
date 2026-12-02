@@ -286,6 +286,7 @@ button { color: inherit; }
 .user-input-option input { margin-top: 2px; accent-color: var(--accent); flex: 0 0 auto; }
 .user-input-option-label { font-weight: 650; }
 .user-input-option-desc { display: block; color: var(--dim); font-size: 12px; font-weight: 400; }
+.user-input-option-preview { display: block; margin-top: 5px; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); font-size: 12px; font-weight: 400; }
 .user-input-other { display: block; border: 1px solid var(--border); border-radius: 6px; background: var(--bg); padding: 10px 12px; }
 .user-input-other.is-selected { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 10%, var(--bg)); }
 .user-input-other-label { display: block; margin-bottom: 5px; color: var(--dim); font: 650 11px var(--mono); letter-spacing: .04em; text-transform: uppercase; }

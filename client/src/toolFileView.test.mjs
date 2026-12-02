@@ -62,6 +62,16 @@ test("write_file shows only accepted content and substitutes a line or KB metric
   assert.equal(fileMetric(filePreviewForTool(details("write_file", JSON.stringify({ content: "" }), "wrote 0 bytes to notes.txt"))), "0 lines");
 });
 
+test("native Pi write previews require matching verified path and byte count", () => {
+  const d = { ...details("write", '{"path":"notes.txt","content":"café\\n"}', "Successfully wrote to notes.txt"),
+    writtenFile: { path: "notes.txt", byteLen: 6 } };
+  assert.equal(toolPresentation(ctx(d)).view, "file");
+  assert.deepEqual(filePreviewForTool(d).lines, [{ number: 1, text: "café" }]);
+  assert.equal(filePreviewForTool({ ...d, writtenFile: undefined }), null);
+  assert.equal(filePreviewForTool({ ...d, writtenFile: { path: "other.txt", byteLen: 6 } }), null);
+  assert.equal(filePreviewForTool({ ...d, writtenFile: { path: "notes.txt", byteLen: 5 } }), null);
+});
+
 test("file views use a scrollable, numbered neutral pane and never show a final duration", () => {
   const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
   const css = readFileSync(new URL("./theme.css", import.meta.url), "utf8");

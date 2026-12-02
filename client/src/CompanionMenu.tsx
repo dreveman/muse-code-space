@@ -4,7 +4,7 @@ import { CompanionMiniStats } from "./CompanionMiniStats";
 import { companionForName, companionRoleTitle } from "./companionRoster";
 import { companionArtwork } from "./companionArtwork";
 import { companionWorkingStyle } from "./companionWorkingStyle";
-import { companionModelAccess, computeCompanionStats, orderCompanionsByAccess, MUSE_MODEL_BILLING_URL } from "../../server/src/companionModels";
+import { companionModelAccess, computeCompanionStats, orderCompanionsByAccess } from "../../server/src/companionModels";
 import { CompanionLock } from "./CompanionAccess";
 
 export function CompanionMenu({ name, effort, icon, options, models, picking = false, browsing = false, disabled, disabledReason, busy, onChoose, currentCompanion }: {
@@ -93,17 +93,12 @@ export function CompanionMenu({ name, effort, icon, options, models, picking = f
           {visibleOptions.map((companion) => {
             const access = companionModelAccess(companion, models);
             const locked = access.status !== "ready";
-            const upgradeRequired = access.status === "upgrade-required";
             const content = <>
               <img src={companion.artwork.still} width={44} height={44} alt="" />
               <span className="companion-menu-identity"><strong>{companion.name}{locked && <CompanionLock />}</strong>
-                <small>{!browsing && locked ? (upgradeRequired ? "Upgrade required" : "Unavailable") : companionRoleTitle(companion.role)}</small></span>
+                <small>{!browsing && locked ? "Unavailable in Pi" : companionRoleTitle(companion.role)}</small></span>
               <CompanionMiniStats ratings={companion.stats} />
             </>;
-            if (!browsing && upgradeRequired) return <a key={companion.id} className="companion-menu-option companion-menu-upgrade"
-              href={MUSE_MODEL_BILLING_URL} target="_blank" rel="noopener noreferrer" aria-label={`Upgrade to work with ${companion.name}`}>
-              {content}
-            </a>;
             return <button type="button" key={companion.id} className="companion-menu-option"
               disabled={!browsing && access.status !== "ready"}
               title={!browsing && locked ? "This model is unavailable." : undefined}

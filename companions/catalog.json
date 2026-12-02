@@ -15,8 +15,8 @@
       ],
       "tradeOff": "Balances speed and depth, so the most difficult problems may call for a deeper specialist.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "medium",
       "soulPath": "poppy/SOUL.md",
@@ -52,8 +52,8 @@
       ],
       "tradeOff": "Prefers proven patterns and small, safe steps, so unconventional designs may need a more adventurous companion.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "low",
       "soulPath": "remy/SOUL.md",
@@ -90,8 +90,8 @@
       ],
       "tradeOff": "Spends extra time exploring scenarios before calling work finished, trading speed for broader confidence.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "xhigh",
       "soulPath": "tilly/SOUL.md",
@@ -127,8 +127,8 @@
       ],
       "tradeOff": "Explores several possibilities before settling on one, so routine fixes may take longer than with a direct companion.",
       "model": {
-        "preferredId": "muse-wonder-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "medium",
       "soulPath": "nova/SOUL.md",
@@ -164,8 +164,8 @@
       ],
       "tradeOff": "Deliberates thoroughly on difficult problems, which makes simple questions feel slower.",
       "model": {
-        "preferredId": "muse-wonder-full-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "max",
       "soulPath": "sage/SOUL.md",
@@ -201,8 +201,8 @@
       ],
       "tradeOff": "Balances speed and depth, so difficult problems may need a more exhaustive specialist.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "medium",
       "animations": {
@@ -233,8 +233,8 @@
       ],
       "tradeOff": "Spends more time shaping explanations and examples than a terse implementer.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "medium",
       "animations": {
@@ -269,8 +269,8 @@
       ],
       "tradeOff": "Keeps guidance quick and approachable; difficult problems need a deeper investigation.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "low",
       "animations": {
@@ -301,8 +301,8 @@
       ],
       "tradeOff": "Optimizes for tiny, obvious fixes with very little deliberation; complex work needs a deeper pass.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "minimal",
       "animations": {
@@ -337,8 +337,8 @@
       ],
       "tradeOff": "Prefers established patterns over adventurous designs.",
       "model": {
-        "preferredId": "muse-wonder-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "high",
       "animations": {
@@ -369,8 +369,8 @@
       ],
       "tradeOff": "Invests in tracing and reproduction before attempting a fix.",
       "model": {
-        "preferredId": "muse-wonder-full-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "xhigh",
       "animations": {
@@ -401,8 +401,8 @@
       ],
       "tradeOff": "Takes longer and may surface more issues than a quick implementation pass.",
       "model": {
-        "preferredId": "muse-wonder-full-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "xhigh",
       "animations": {
@@ -437,8 +437,8 @@
       ],
       "tradeOff": "Uses maximum deliberation on system-wide decisions, trading speed for a thorough design pass.",
       "model": {
-        "preferredId": "muse-wonder-full-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "max",
       "animations": {
@@ -473,8 +473,8 @@
       ],
       "tradeOff": "Spends extra attention on presentation and interaction details.",
       "model": {
-        "preferredId": "muse-wonder-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "medium",
       "animations": {
@@ -505,8 +505,8 @@
       ],
       "tradeOff": "Prioritizes learning quickly; successful experiments may need a finishing pass.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "low",
       "animations": {
@@ -541,8 +541,8 @@
       ],
       "tradeOff": "Examines failure scenarios that can slow down a straightforward happy-path change.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "xhigh",
       "animations": {
@@ -573,8 +573,8 @@
       ],
       "tradeOff": "Works deliberately and favors restraint over rapid experimentation.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "high",
       "animations": {
@@ -605,8 +605,8 @@
       ],
       "tradeOff": "Spends time sequencing and checking dependencies before moving ahead; small isolated fixes may feel slower.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "high",
       "animations": {
@@ -637,8 +637,8 @@
       ],
       "tradeOff": "Favors quick, focused solutions over exhaustive design; lasting infrastructure needs a more deliberate pass.",
       "model": {
-        "preferredId": "muse-spark-1.3",
-        "ifUnavailable": "use-catalog-default"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "low",
       "animations": {
@@ -669,8 +669,8 @@
       ],
       "tradeOff": "Spends time comparing approaches before choosing a practical solution; tiny routine fixes may feel slower.",
       "model": {
-        "preferredId": "muse-wonder-1.0",
-        "ifUnavailable": "upgrade-required"
+        "preferredId": "pi-default",
+        "ifUnavailable": "unavailable"
       },
       "effort": "high",
       "animations": {

@@ -112,7 +112,7 @@ if (!process.env.MUSE_CODE_SPACE_HOME_ROOT) {
 // dev app import — and resurrect on every delete — real session history).
 if (pilotHealth?.fake === true) {
   process.env.MUSE_CODE_SPACE_PILOT_STATE_DIR = join(DEV_DIR, "pilot-state");
-} else if (!process.env.MUSE_CODE_SPACE_PILOT_STATE_DIR && process.env.MUSE_CODE_SPACE_DEV_DIR) {
+} else if (!process.env.MUSE_CODE_SPACE_PILOT_STATE_DIR && pilotHealth?.harness !== "pi" && process.env.MUSE_CODE_SPACE_DEV_DIR) {
   process.env.MUSE_CODE_SPACE_PILOT_STATE_DIR = join(DEV_DIR, "pilot-state");
 }
 (globalThis as { __MUSE_CODE_SPACE_HOME_ROOT__?: string }).__MUSE_CODE_SPACE_HOME_ROOT__ =
@@ -648,7 +648,7 @@ if (pilotHealth) {
 } else {
   console.warn(
     `[dev] pilot not reachable at ${pilotUrl} — the UI will load but sessions won't run.\n` +
-      "      Local pilot: MUSE_CODE_SPACE_MUSE_BIN=$(which muse) MUSE_CODE_SPACE_RELAY_URL=none node pilot/pilot.mjs\n" +
+      "      Local Pi pilot: node pilot/pilot.mjs\n" +
       "      VM pilot:    ssh -L 18791:127.0.0.1:18791 <vm-host>\n" +
       "      (restart the dev server after the pilot is up so it picks up the pilot's home folder)",
   );

@@ -13,5 +13,5 @@ test("file tab action binds owner, app session and saved pilot session before a 
   assert.ok(body.includes('method: "POST", body: JSON.stringify({ path: args.path })'));
   assert.ok(body.includes('error.message.trim() === "not found"') && body.includes('Restart the service to enable file tabs.'), "older services report an actionable version mismatch, not a mysterious 404");
   assert.ok(!body.includes("readFileSync") && !body.includes("writeFileSync"));
-  assert.ok(pilot.includes("readWorkspaceFile(entry.meta.workspaceRoot, body.path)"), "the browser cannot choose a workspace root");
+  assert.ok(pilot.includes("readWorkspaceFile(meta.workspaceRoot, body.path)"), "the browser cannot choose a workspace root");
 });

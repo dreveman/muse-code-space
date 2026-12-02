@@ -1,6 +1,6 @@
 import type { ToolDetails } from "./toolDetails";
 
-// Ownership is evidence of a completed, byte-confirmed write_file call. A
+// Ownership is evidence of a completed, confirmed native write call. A
 // read, an edit to an existing file, a shell command or an unverified tool
 // result cannot make a file appear in the agent's artifact menu.
 function relativePath(value: unknown, workspaceRoot: string): string | null {
@@ -12,8 +12,11 @@ function relativePath(value: unknown, workspaceRoot: string): string | null {
 }
 
 export function confirmedWritePath(details: ToolDetails | null, workspaceRoot: string): string | null {
-  if (details?.tool !== "write_file" || details.status !== "completed" || details.failureReason || details.truncated ||
-      !details.args || !details.output || details.args.length > 1024 * 1024) return null;
+  if (!details || details.status !== "completed" || details.failureReason || details.truncated) return null;
+  // The pilot sets this only after a successful native Pi write, even when
+  // the submitted body was too large to keep in the transcript.
+  if (details.tool === "write") return relativePath(details.writtenFile?.path, workspaceRoot);
+  if (details.tool !== "write_file" || !details.args || !details.output || details.args.length > 1024 * 1024) return null;
   let args: unknown;
   try { args = JSON.parse(details.args); } catch { return null; }
   if (!args || typeof args !== "object" || Array.isArray(args)) return null;

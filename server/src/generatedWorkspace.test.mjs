@@ -23,5 +23,5 @@ test("only a matching short auto-generated workspace is subject to collision che
   assert.notEqual(shortWorkspaceToken('old-session'), shortWorkspaceToken('different-session'));
   assert.ok(actions.includes('workspaceRoot: row.workspaceRoot ?? defaultWorkspaceRoot(row.id)'), "saved older/custom paths take precedence over the new default");
   const pilot = readFileSync(new URL("../../pilot/pilot.mjs", import.meta.url), "utf8");
-  assert.ok(pilot.includes('meta?.workspaceRoot ?? defaultWorkspacePath(meta?.appSessionId ?? id)'), "pilot recovery retains the recorded path");
+  assert.ok(pilot.includes('cwd: meta.workspaceRoot'), "pilot recovery retains the recorded path");
 });

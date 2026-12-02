@@ -35,7 +35,7 @@ import {
 import { validateAssistantAvatar } from "./assistantAvatar.mjs";
 import { pilotRequest, isPilotUnavailable, readPilotModels } from "./pilotRequest";
 import { parseRepoSlug } from "./repoSlug";
-import { companionModelAccess, modelUpgradeMessage, PAID_COMPANION_MODELS } from "./companionModels";
+import { companionModelAccess, PI_DEFAULT_MODEL } from "./companionModels";
 import { isReservedAgentName } from "./agentNames";
 import { transcriptToRows, type TranscriptImport } from "./transcriptRestore";
 import * as schema from "./schema";
@@ -155,6 +155,7 @@ const eventResponseSchema = z.object({
     output: z.string().nullable(),
     failureReason: z.string().nullable(),
     truncated: z.boolean(),
+    writtenFile: z.object({ path: z.string(), byteLen: z.number().int().nonnegative() }).optional(),
     outputRef: z.object({ id: z.string(), byteLen: z.number().int().nonnegative(), availability: z.string(), mediaType: z.string().nullable(), kind: z.string().nullable() }).nullable(),
     patchRef: z.object({ id: z.string(), byteLen: z.number().int().nonnegative(), availability: z.string(), mediaType: z.string().nullable(), kind: z.string().nullable() }).nullable(),
     patchSummary: z.object({ files: z.number().int().nonnegative(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() }).nullable(),
@@ -233,6 +234,7 @@ const pilotPollResponseSchema = z.object({
       tool: z.string().optional(),
       args: z.string().optional(),
       visibleOutput: z.string().optional(),
+      writtenFile: z.object({ path: z.string().max(1000), byteLen: z.number().int().nonnegative() }).optional(),
       truncated: z.boolean().optional(),
       outputRef: z.object({
         id: z.string(), byteLen: z.number().int().nonnegative(), availability: z.string(),
@@ -294,6 +296,7 @@ const pilotUserInputQuestionSchema = z.object({
   options: z.array(z.object({
     label: z.string(),
     description: z.string().optional(),
+    preview: z.object({ format: z.enum(["text", "markdown"]), content: z.string().max(4000) }).optional(),
   })).optional(),
 });
 
@@ -485,7 +488,6 @@ async function postPilotTurnWithRecovery(
   pilotSessionId: string,
   body: PilotTurnBody,
 ): Promise<z.infer<typeof pilotTurnResponseSchema>> {
-  await requirePaidModelAccess(baseUrl, body.modelId);
   const path = `/sessions/${encodeURIComponent(pilotSessionId)}/turns`;
   const init: RequestInit = { method: "POST", body: JSON.stringify(body) };
   try {
@@ -516,7 +518,7 @@ const configuredHomeRoot = (globalThis as { __MUSE_CODE_SPACE_HOME_ROOT__?: stri
 const HOME_ROOT = configuredHomeRoot && configuredHomeRoot.startsWith("/") ? configuredHomeRoot : "/home/hatch";
 const WORKSPACE_ROOT = `${HOME_ROOT}/workspace`;
 // Placeholder model id stored before the pilot reports the one it chose.
-const FALLBACK_MODEL_ID = "muse-spark-1.3";
+const FALLBACK_MODEL_ID = PI_DEFAULT_MODEL;
 const companionAssignmentLocks = new Set<string>();
 function lockCompanionAssignment(taskId: string, name: string): (() => void) | null {
   const keys = [`task:${taskId}`, `companion:${name.trim().toLowerCase()}`];
@@ -666,12 +668,6 @@ type PilotStartRow = Pick<typeof schema.sessions.$inferSelect,
   projectBriefing?: string | null;
 };
 
-async function requirePaidModelAccess(baseUrl: string, modelId: string) {
-  if (!Object.hasOwn(PAID_COMPANION_MODELS, modelId)) return;
-  const models = await readPilotModels(baseUrl);
-  if (!models.some((model) => model.id === modelId)) throw new Error(modelUpgradeMessage(modelId));
-}
-
 type AssignableCompanion = {
   id: string;
   name: string;
@@ -702,7 +698,7 @@ function customToAssignable(row: CustomCompanionRow): AssignableCompanion {
     soul: row.soul,
     model: {
       preferredId: row.modelId,
-      ifUnavailable: Object.hasOwn(PAID_COMPANION_MODELS, row.modelId) ? "upgrade-required" : "use-catalog-default",
+      ifUnavailable: "unavailable",
     },
   };
 }
@@ -962,18 +958,20 @@ async function recordTrackedPrSnapshot(
 
 async function resolveCompanionModel(ctx: Ctx, companion: AssignableCompanion,
   storedModels: readonly { id: string }[]) {
-  let models = storedModels;
-  if (companion.model.ifUnavailable === "upgrade-required") {
+  let models: readonly { id: string }[] | undefined = storedModels.length ? storedModels : undefined;
+  try {
     const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
+    // A successful empty catalog means no authorized/authenticated models.
+    // Only a transport failure (not an empty list) leaves access unknown.
     models = await readPilotModels(baseUrl);
-  }
+  } catch { /* keep offline starts queueable */ }
   const access = companionModelAccess(companion, models);
-  if (access.status !== "ready") throw new Error(modelUpgradeMessage(companion.model.preferredId));
+  if (access.status !== "ready") throw new Error("This model is unavailable. Configure an eligible Pi provider and its credentials.");
   return access.modelId;
 }
 
 async function startPilotAgent(baseUrl: string, row: PilotStartRow) {
-  await requirePaidModelAccess(baseUrl, row.requestedModelId ?? row.modelId);
+  const modelId = row.requestedModelId ?? row.modelId;
   return pilotRequest(
     baseUrl,
     "/sessions",
@@ -985,7 +983,7 @@ async function startPilotAgent(baseUrl: string, row: PilotStartRow) {
         prompt: row.prompt,
         // Old queued rows predate requestedModelId. For those, don't send
         // our placeholder model id; let the pilot choose its catalog default.
-        modelId: row.requestedModelId ?? (row.modelId === FALLBACK_MODEL_ID ? undefined : row.modelId),
+        modelId: modelId === PI_DEFAULT_MODEL ? undefined : modelId,
         reasoningEffort: row.reasoningEffort,
         workspaceName: row.id, // stable idempotency key in the pilot
         workspaceRoot: row.workspaceRoot ?? defaultWorkspaceRoot(row.id),
@@ -2265,7 +2263,7 @@ export const Actions = {
     },
   }),
 
-  // Derive the agent's files from its durable, byte-confirmed write_file
+  // Derive the agent's files from its durable, confirmed write
   // events. Reads/edits never create ownership; no filesystem scan is needed.
   listOwnedArtifacts: defineAction({
     request: z.object({ session_id: z.string().min(1).max(200) }),
@@ -4066,12 +4064,6 @@ export const Actions = {
       const release = lockCompanionAssignment(session.id, session.title);
       if (!release) return { ok: false, error: "This session or agent is being assigned. Try again in a moment." };
       try {
-        if (!args.archived && Object.hasOwn(PAID_COMPANION_MODELS, session.modelId)) {
-          try {
-            const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
-            await requirePaidModelAccess(baseUrl, session.modelId);
-          } catch (error) { return { ok: false, error: pilotRequestErrorText(error) }; }
-        }
         const now = new Date();
         const updated = await db
           .update(schema.sessions)
@@ -4147,9 +4139,6 @@ export const Actions = {
         }
         if (session.title === companion.name) return { ok: true, error: null };
         const models = await db.select().from(schema.codingModels).orderBy(asc(schema.codingModels.sortOrder));
-        if (!models.length && companion.model.ifUnavailable !== "upgrade-required") {
-          return { ok: false, error: "Connect to load the available models before assigning another agent." };
-        }
         let modelId: string;
         try { modelId = await resolveCompanionModel(ctx, companion, models); }
         catch (error) { return { ok: false, error: pilotRequestErrorText(error) }; }

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Muse Code Space watchdog: keeps this project's pilot and relay serving.
+# Code Space watchdog: keeps the Pi pilot and GitHub broker serving.
 # Cron-safe: silent unless recovery fails.
 #
 # Single-supervisor rule (see docs/PILOT.md): when the systemd
@@ -9,22 +9,11 @@
 set -u
 PILOT_DIR="${MUSE_CODE_SPACE_PILOT_DIR:-${HOME}/workspace/muse-code-space-pilot}"
 PILOT_PORT="${MUSE_CODE_SPACE_PILOT_PORT:-18791}"
-RELAY_PORT="${MUSE_CODE_SPACE_RELAY_PORT:-18790}"
 BROKER_PORT="${MUSE_CODE_SPACE_GITHUB_BROKER_PORT:-443}"
 LOG="$PILOT_DIR/watchdog.log"
 
 pilot_healthy() {
-  # Healthy means ok:true AND an empty unrecovered list: relay-down, a
-  # failed boot recovery, or a wedged turn (see /health `turns.stuck`)
-  # is "unhealthy", not a footnote.
-  local health
-  health="$(curl -s -m 5 "http://127.0.0.1:$PILOT_PORT/health" 2>/dev/null)" || return 1
-  echo "$health" | grep -q '"ok":true' || return 1
-  echo "$health" | grep -q '"unrecovered":\[\]' || return 1
-}
-relay_healthy() {
-  # Local liveness: never send watchdog probes to api.meta.ai.
-  curl -fsS -m 5 "http://127.0.0.1:$RELAY_PORT/__code_space/health" 2>/dev/null | grep -q '"ok": *true'
+  curl -fsS -m 5 "http://127.0.0.1:$PILOT_PORT/health" 2>/dev/null | grep -q '"ok":true'
 }
 broker_healthy() {
   # Local liveness only: -k is fine here (loopback health, no credential is
@@ -39,11 +28,7 @@ unit_installed() {
 }
 
 wait_healthy() {
-  # $1 = health check fn, $2 = timeout seconds. A recovering pilot needs
-  # time: spawning `muse serve` and resuming sessions takes 10-30s, so the
-  # old single check 4-5s after start reported RECOVERY FAILED for a
-  # recovery that was still booting (observed 2026-10-01: pilot listening
-  # ~6s after the FAILED stamp).
+  # $1 = health check function, $2 = timeout seconds.
   local healthy_fn="$1" timeout_s="$2" waited=0
   while [ "$waited" -lt "$timeout_s" ]; do
     if "$healthy_fn"; then
@@ -90,7 +75,6 @@ recover_service() {
 }
 
 failed=0
-recover_service "muse-code-space-relay.service" relay_healthy "$PILOT_DIR/muse_relay.py" "MUSE_CODE_SPACE_RELAY_PORT=$RELAY_PORT /usr/bin/python3 $PILOT_DIR/muse_relay.py" || failed=1
 recover_service "muse-code-space-github-broker.service" broker_healthy "$PILOT_DIR/github_broker.py" "MUSE_CODE_SPACE_GITHUB_BROKER_PORT=$BROKER_PORT MUSE_CODE_SPACE_GITHUB_BROKER_RUNTIME=$PILOT_DIR /usr/bin/python3 $PILOT_DIR/github_broker.py" || failed=1
-recover_service "muse-code-space-pilot.service" pilot_healthy "$PILOT_DIR/pilot.mjs" "MUSE_CODE_SPACE_PILOT_PORT=$PILOT_PORT MUSE_CODE_SPACE_RELAY_URL=http://127.0.0.1:$RELAY_PORT MUSE_CODE_SPACE_PILOT_STATE_DIR=$PILOT_DIR/state /usr/bin/node $PILOT_DIR/pilot.mjs" || failed=1
+recover_service "muse-code-space-pilot.service" pilot_healthy "$PILOT_DIR/pilot.mjs" "MUSE_CODE_SPACE_PILOT_PORT=$PILOT_PORT MUSE_CODE_SPACE_PILOT_STATE_DIR=$PILOT_DIR/state /usr/bin/node $PILOT_DIR/pilot.mjs --vm" || failed=1
 exit "$failed"

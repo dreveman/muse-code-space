@@ -1,7 +1,8 @@
 # Developing Code Space on Your Laptop
 
-This guide covers how to work on all parts of Code Space from a MacBook
-(or a Linux machine). It assumes you're comfortable with a terminal.
+For the Pi-backed local app, start with [Pi extension setup](PI_EXTENSION.md)
+and [the current pilot guide](PILOT.md). Older feature walkthroughs farther
+down describe the pre-Pi Muse runtime; do not use them to install the pilot.
 
 ## Architecture overview
 
@@ -16,14 +17,11 @@ Code Space has four parts. The request path is always:
 - **Client** (`client/src/`): React + TypeScript UI. Session list, transcript,
   composer, settings menu, wire-log debug panel. This is what you see.
 - **Server** (`server/src/actions.ts`): backend actions for the web artifact.
-  The **only** writer to the app DB. Never talks to `muse` directly; it calls
-  the pilot over HTTP and streams session events back into the app.
-- **Pilot** (`pilot/pilot.mjs`): long-lived Node daemon on `127.0.0.1:18791`.
-  Owns one `muse serve` host via the official `@muse-code/sdk`, manages
-  sessions, pumps turns, runs the stall watchdog, and keeps a wire-debug
-  ring buffer. The transcript file is the session: `state/events-<id>.jsonl`.
-- **muse serve**: the Muse Code agent runtime, spawned and supervised by the
-  pilot. Check the selected CLI's `sessionMcp` grant before deployment.
+  The only app DB writer; it polls transcript events from the pilot over HTTP.
+- **Pilot** (`pilot/pilot.mjs`): localhost daemon on `127.0.0.1:18791`.
+  It launches a Pi RPC process per active companion.
+- **Pi**: the agent harness. Pi supplies available models, authenticates to
+  providers, and saves native sessions. No Muse SDK or relay is required.
 
 For UI work you only need the client (+ something to serve pilot traffic).
 For full end-to-end testing you need all four pieces running.
@@ -37,8 +35,8 @@ For full end-to-end testing you need all four pieces running.
    `bun --version`.
    `bun.lock` is lockfile version 2, which bun 1.3.x cannot parse (ignore
    the `packageManager: bun@1.3.10` hint in `package.json`).
-3. **Muse CLI**: the `muse` binary on your PATH. Check: `muse --version`
-4. **Python 3**: needed by the credential relay. Check: `python3 --version`
+3. **Pi**: a current `pi` executable with at least one configured provider.
+4. **Python 3**: for terminal tabs and the optional GitHub broker.
 5. **Git**: pre-installed on most Macs, otherwise `brew install git`
 
 ### Linux
@@ -102,7 +100,7 @@ registry caches. A fresh snapshot with a fresh cache avoids this stale SDK case.
 |---|---|---|
 | `bun run typecheck` | ✅ | needs the SDK step above |
 | client/server unit tests | ✅ | `node --test client/src/*.test.mjs server/src/*.test.mjs` (no SDK needed) |
-| pilot syntax + tests | ✅ | `cd pilot && npm ci && node --check pilot.mjs && node --test recovery.test.mjs` |
+| pilot syntax + tests | ✅ | `node --check pilot/pilot.mjs && node --test pilot/recovery.test.mjs` |
 | `bun run build:server` | ✅ | local sanity check only |
 | `bun run build:client` | ❌ | the SDK's `buildClient()` only runs inside the artifact builder (it exits unless the builder sets `HATCH_SPACES_BUILD_DRIVER`). Don't set it yourself — use `bun run dev`, which builds the client its own way |
 | `bun run dev` (local dev server) | ✅ | UI + server actions locally, see below |
@@ -128,12 +126,9 @@ server actions run on your machine:
 bun run dev:fake-pilot                              # terminal 1, :18793
 bun run dev                                         # terminal 2, auto-detects :18793 (or pass MUSE_CODE_SPACE_PILOT_URL=http://127.0.0.1:18793)
 
-# Option 2 — a local pilot running your Mac's muse serve (see "Running the pilot locally")
-# Note: on a live Muse VM where the production pilot already holds :18790–:18792,
-# use Option 1 (fake-pilot on :18793) or set a distinct MUSE_CODE_SPACE_PILOT_PORT.
-MUSE_CODE_SPACE_MUSE_BIN=$(which muse) MUSE_CODE_SPACE_RELAY_URL=none \
-  node pilot/pilot.mjs   # terminal 1
-bun run dev                                                              # terminal 2
+# Option 2 — local Pi and a fresh standalone DB
+node pilot/pilot.mjs                                         # terminal 1
+MUSE_CODE_SPACE_DEV_DIR=.dev/pi MUSE_CODE_SPACE_PILOT_URL=http://127.0.0.1:18791 bun run dev  # terminal 2
 
 # Option 3 — the VM's real pilot with live sessions
 ssh -L 18791:127.0.0.1:18791 your-vm-host           # terminal 1

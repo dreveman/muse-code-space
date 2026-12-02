@@ -5,7 +5,7 @@ import { builtinCompanionDefinitions, companionDefinitions, companionForName, co
 import { companionArtwork, type CompanionArtwork } from "./companionArtwork";
 import { agentNameHue } from "./agentColor";
 import { displayModelLabel } from "./modelLabel";
-import { companionModelAccess, computeCompanionStats, PAID_COMPANION_MODELS, type CompanionStats } from "../../server/src/companionModels";
+import { companionModelAccess, computeCompanionStats, type CompanionStats } from "../../server/src/companionModels";
 import {
   companionAccomplishments,
   highestAccomplishmentIcon,
@@ -114,7 +114,7 @@ export function customCompanionToCompanion(record: CustomCompanionRecord): Compa
     stats: computeCompanionStats(record.model_id, record.effort),
     model: {
       preferredId: record.model_id,
-      ifUnavailable: Object.hasOwn(PAID_COMPANION_MODELS, record.model_id) ? "upgrade-required" : "use-catalog-default",
+      ifUnavailable: "unavailable",
     },
     effort: record.effort,
     artwork: { ...donorArtwork, ...(uploaded ?? {}), soul: record.soul },
@@ -436,7 +436,7 @@ export function CompanionContact({ companion, selected, disabled, models, onSele
         <CompanionAvatar artwork={companion.artwork} animate={false} />
         <CompanionTunedBadge music={companion.music} className="sidebar-contact-tuned-badge" />
       </span>
-      <span><strong>{companion.name}{access.status !== "ready" && <span title={access.status === "upgrade-required" ? "Upgrade required" : "Unavailable"}><CompanionLock /></span>}</strong><small>{roleLabel}</small></span>
+      <span><strong>{companion.name}{access.status !== "ready" && <span title="Unavailable in Pi"><CompanionLock /></span>}</strong><small>{roleLabel}</small></span>
     </button>
   );
 }
