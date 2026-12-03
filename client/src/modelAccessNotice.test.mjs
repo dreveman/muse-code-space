@@ -16,7 +16,8 @@ test("the detail composer suppresses the model notice while connecting", () => {
 
 test("the notice itself still reports confirmed states once rendered", () => {
   assert.ok(!notice.includes("Upgrade required"));
-  assert.ok(notice.includes("Configure its provider in Pi"));
+  assert.ok(!/\bPi\b/.test(notice));
+  assert.ok(notice.includes("Configure its provider or pick another model."));
   assert.ok(notice.includes("This model is unavailable."));
   assert.ok(notice.includes('if (access.status === "ready") return null;'));
 });

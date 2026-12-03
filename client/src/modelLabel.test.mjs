@@ -21,9 +21,56 @@ test("unrecognized or ambiguous IDs fall back byte-for-byte to the raw value", (
   }
 });
 
+test("default model shows active default name without exposing the harness", () => {
+  assert.equal(displayModelLabel("pi-default"), "Default");
+  assert.equal(displayModelLabel("pi-default", []), "Default");
+  assert.equal(
+    displayModelLabel("pi-default", [{ id: "openai/gpt-6.2-sol", display_name: "GPT 6.2 Sol (openai)" }]),
+    "Default",
+  );
+  assert.equal(
+    displayModelLabel("pi-default", [
+      { id: "openai/gpt-6.2-sol", display_name: "GPT 6.2 Sol (openai)", is_default: true },
+      { id: "anthropic/claude-opus-4-7", display_name: "Claude Opus 4.7 (anthropic)" },
+    ]),
+    "Default (GPT 6.2 Sol)",
+  );
+  assert.equal(
+    displayModelLabel("pi-default", [
+      { id: "openai/gpt-6.2-preview", display_name: "GPT 6.2 (Preview) (openai)", is_default: true },
+    ]),
+    "Default (GPT 6.2 (Preview))",
+  );
+  assert.equal(
+    displayModelLabel("openai/gpt-6.2-sol", [
+      { id: "openai/gpt-6.2-sol", display_name: "GPT 6.2 Sol (openai)", is_default: true },
+    ]),
+    "GPT 6.2 Sol (openai)",
+  );
+});
+
 test("model names stay formatted in companion details and the catalog", () => {
   const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
   const cards = readFileSync(new URL("./Companions.tsx", import.meta.url), "utf8");
-  assert.ok(cards.includes('displayModelLabel(companion.model.preferredId)'));
+  const transcript = readFileSync(new URL("./TranscriptCompanion.tsx", import.meta.url), "utf8");
+  assert.ok(cards.includes("displayModelLabel(companion.model.preferredId, models)"));
+  assert.ok(transcript.includes("displayModelLabel(companion.model.preferredId, models)"));
   assert.ok(!app.includes('aria-label="Change model and effort"'));
+});
+
+test("UI components do not expose the underlying Pi harness name", () => {
+  for (const file of [
+    "./modelLabel.ts",
+    "./CompanionAccess.tsx",
+    "./CompanionMenu.tsx",
+    "./Companions.tsx",
+    "./CreateCompanionCard.tsx",
+    "./TranscriptCompanion.tsx",
+    "./RenderedToolCodemode.tsx",
+    "./codemodePresentation.ts",
+    "./App.tsx",
+  ]) {
+    const src = readFileSync(new URL(file, import.meta.url), "utf8");
+    assert.ok(!/\bPi\b/.test(src), `${file} should not expose "Pi" in the UI`);
+  }
 });

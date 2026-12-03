@@ -4,7 +4,7 @@ import { api } from "./api";
 import { builtinCompanionDefinitions, companionDefinitions, companionForName, companionRoleTitle } from "./companionRoster";
 import { companionArtwork, type CompanionArtwork } from "./companionArtwork";
 import { agentNameHue } from "./agentColor";
-import { displayModelLabel } from "./modelLabel";
+import { displayModelLabel, type CatalogModel } from "./modelLabel";
 import { companionModelAccess, computeCompanionStats, type CompanionStats } from "../../server/src/companionModels";
 import {
   companionAccomplishments,
@@ -287,16 +287,18 @@ let savedSpacing: { skills?: string; details?: string } = {};
 
 function CompanionConfiguration({
   companion,
+  models,
   soulOpen,
   onToggleSoul,
 }: {
   companion: Companion;
+  models?: readonly CatalogModel[];
   soulOpen: boolean;
   onToggleSoul: (open: boolean) => void;
 }) {
   return <>
     <dl className="companion-configuration">
-      <div><dt>Preferred model</dt><dd>{displayModelLabel(companion.model.preferredId)}</dd></div>
+      <div><dt>Preferred model</dt><dd>{displayModelLabel(companion.model.preferredId, models)}</dd></div>
       <div><dt>Effort</dt><dd>{companion.effort === "xhigh" ? "Extra high" : companion.effort}</dd></div>
     </dl>
     <CompanionMusicSection companion={companion} />
@@ -323,7 +325,7 @@ const CompanionCard = memo(function CompanionCard({
 }: {
   companion: Companion;
   visible: boolean;
-  models?: readonly { id: string }[];
+  models?: readonly CatalogModel[];
   statistics?: CompanionStatisticsSummary | null;
   detailsOpen: boolean;
   onToggleDetails: (next: boolean) => void;
@@ -380,7 +382,7 @@ const CompanionCard = memo(function CompanionCard({
         </header>
       </div>
       <div className="companion-card-access">
-        <CompanionAccessNotice access={access} modelName={displayModelLabel(companion.model.preferredId)} compact />
+        <CompanionAccessNotice access={access} modelName={displayModelLabel(companion.model.preferredId, models)} compact />
         {(access.status === "ready" || isExpanded) && <p className="companion-phone-description">{companion.description}</p>}
       </div>
       <CompanionAccomplishmentsRow statistics={statistics} expanded={accomplishmentsOpen}
@@ -407,7 +409,7 @@ const CompanionCard = memo(function CompanionCard({
         </ExpandButton>
         {detailsOpen && (
           <div id="companion-details-content">
-            <CompanionConfiguration companion={companion} soulOpen={soulOpen} onToggleSoul={onToggleSoul} />
+            <CompanionConfiguration companion={companion} models={models} soulOpen={soulOpen} onToggleSoul={onToggleSoul} />
           </div>
         )}
       </section>
@@ -419,7 +421,7 @@ export function CompanionContact({ companion, selected, disabled, models, onSele
   companion: Companion;
   selected: boolean;
   disabled?: boolean;
-  models?: readonly { id: string }[];
+  models?: readonly CatalogModel[];
   onSelect: () => void;
 }) {
   const access = companionModelAccess(companion, models);
@@ -436,7 +438,7 @@ export function CompanionContact({ companion, selected, disabled, models, onSele
         <CompanionAvatar artwork={companion.artwork} animate={false} />
         <CompanionTunedBadge music={companion.music} className="sidebar-contact-tuned-badge" />
       </span>
-      <span><strong>{companion.name}{access.status !== "ready" && <span title="Unavailable in Pi"><CompanionLock /></span>}</strong><small>{roleLabel}</small></span>
+      <span><strong>{companion.name}{access.status !== "ready" && <span title="Model unavailable"><CompanionLock /></span>}</strong><small>{roleLabel}</small></span>
     </button>
   );
 }
@@ -444,7 +446,7 @@ export function CompanionContact({ companion, selected, disabled, models, onSele
 export function CompanionWelcome({ companion, visible, models, statistics, availableIds, onBrowse, browsingDisabled, composer, onBack, actions }: {
   companion: Companion;
   visible: boolean;
-  models?: readonly { id: string }[];
+  models?: readonly CatalogModel[];
   statistics?: CompanionStatisticsSummary | null;
   availableIds: string[];
   onBrowse: (id: string) => void;

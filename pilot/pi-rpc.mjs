@@ -23,7 +23,7 @@ export class PiRpc {
       onExit(error);
     };
     this.child.on("error", finish);
-    this.child.once("close", (code, signal) => finish(new Error(`Pi exited (${signal ?? code})`)));
+    this.child.once("close", (code, signal) => finish(new Error(`Companion process exited (${signal ?? code})`)));
     this.child.stdin.on("error", () => {}); // individual writes also receive the error
     let stderr = "";
     this.child.stderr.setEncoding("utf8");
@@ -51,7 +51,7 @@ export class PiRpc {
         this.pending.delete(record.id);
         clearTimeout(pending.timer);
         if (record.success) pending.resolve(record.data);
-        else pending.reject(Object.assign(new Error(record.error || `Pi rejected ${record.command}`), { code: "pi_command_rejected" }));
+        else pending.reject(Object.assign(new Error(record.error || `Command ${record.command} was rejected`), { code: "pi_command_rejected" }));
       }
       if (buffer.length > 64 * 1024 * 1024) this.child.kill("SIGKILL");
     });
@@ -73,7 +73,7 @@ export class PiRpc {
         this.pending.delete(id);
         reject(error);
       };
-      const timer = setTimeout(() => fail(new Error(`Pi ${type} timed out`)), timeoutMs);
+      const timer = setTimeout(() => fail(new Error(`Companion request (${type}) timed out`)), timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
       this.send({ ...args, id, type }, (error) => { if (error) fail(error); });
     });

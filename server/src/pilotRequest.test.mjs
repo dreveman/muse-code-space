@@ -58,6 +58,19 @@ test("model access reads only the pilot's already-filtered model catalog", async
     [{ id: "muse-wonder-1.0", display_name: "Muse Wonder 1.0" }]);
 });
 
+test("model access preserves the pilot's active default model flag", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({
+    models: [
+      { modelId: "openai/gpt-6.2-sol", displayLabel: "GPT-6.2 Sol (openai)", isDefault: true },
+      { modelId: "anthropic/claude-opus-4-7", displayLabel: "Claude Opus 4.7 (anthropic)", isDefault: false },
+    ],
+  }));
+  assert.deepEqual(await readPilotModels("http://pilot.invalid"), [
+    { id: "openai/gpt-6.2-sol", display_name: "GPT-6.2 Sol (openai)", is_default: true },
+    { id: "anthropic/claude-opus-4-7", display_name: "Claude Opus 4.7 (anthropic)" },
+  ]);
+});
+
 test("a successfully empty model catalog stays empty", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({ models: [] }));
   assert.deepEqual(await readPilotModels("http://pilot.invalid"), []);

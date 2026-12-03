@@ -13,7 +13,7 @@ import {
   subscribeSlowConnection,
   useProgressiveCompanionImage,
 } from "./CompanionAvatar";
-import { displayModelLabel } from "./modelLabel";
+import { displayModelLabel, type CatalogModel } from "./modelLabel";
 import { ExpandButton } from "./MoreCompanionsButton";
 import { parseAgentsRow } from "./AgentsEvent";
 import { parsePrMonitor } from "./prMonitor";
@@ -245,6 +245,7 @@ function CompanionPortrait({ source, stillSource, crossFade, onError }: {
 export const TranscriptCompanion = memo(function TranscriptCompanion({
   name,
   companion: companionProp,
+  models,
   summary,
   startedAt,
   events = [],
@@ -257,6 +258,7 @@ export const TranscriptCompanion = memo(function TranscriptCompanion({
 }: {
   name: string;
   companion?: Companion;
+  models?: readonly CatalogModel[];
   summary?: string | null;
   startedAt?: string;
   events?: readonly TranscriptActivitySourceEvent[];
@@ -571,7 +573,7 @@ export const TranscriptCompanion = memo(function TranscriptCompanion({
                       <dl className="companion-configuration">
                         <div>
                           <dt>Preferred model</dt>
-                          <dd>{displayModelLabel(companion.model.preferredId)}</dd>
+                          <dd>{displayModelLabel(companion.model.preferredId, models)}</dd>
                         </div>
                         <div>
                           <dt>Effort</dt>

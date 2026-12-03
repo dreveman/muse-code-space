@@ -10,6 +10,6 @@ export function CompanionLock() {
 export function CompanionAccessNotice({ access, modelName, compact = false }: { access: CompanionModelAccess; modelName: string; compact?: boolean }) {
   if (access.status === "ready") return null;
   return <div className="companion-access-notice" role="status">
-    <span title={modelName}><CompanionLock /> {compact ? "Unavailable in Pi" : "This model is unavailable. Configure its provider in Pi or pick another model."}</span>
+    <span title={modelName}><CompanionLock /> {compact ? "Model unavailable" : "This model is unavailable. Configure its provider or pick another model."}</span>
   </div>;
 }

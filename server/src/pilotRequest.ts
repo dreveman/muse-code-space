@@ -5,9 +5,15 @@ export function isPilotUnavailable(error: unknown): boolean {
   return error instanceof PilotUnavailableError;
 }
 
+export type PilotModelEntry = {
+  id: string;
+  display_name: string;
+  is_default?: boolean;
+};
+
 // model/list is already filtered by the user's payment/entitlement access.
 // A failed or malformed response is unknown access, never an empty catalog.
-export async function readPilotModels(baseUrl: string): Promise<Array<{ id: string; display_name: string }>> {
+export async function readPilotModels(baseUrl: string): Promise<PilotModelEntry[]> {
   return pilotRequest(baseUrl, "/models", { method: "GET" }, {
     parse(value: unknown) {
       if (!value || typeof value !== "object" || !("models" in value) || !Array.isArray(value.models)) {
@@ -18,8 +24,13 @@ export async function readPilotModels(baseUrl: string): Promise<Array<{ id: stri
           typeof model.modelId !== "string" || !model.modelId.trim()) {
           throw new Error("Could not read the available models.");
         }
-        return { id: model.modelId, display_name: "displayLabel" in model && typeof model.displayLabel === "string"
-          ? model.displayLabel : model.modelId };
+        const entry: PilotModelEntry = {
+          id: model.modelId,
+          display_name: "displayLabel" in model && typeof model.displayLabel === "string"
+            ? model.displayLabel : model.modelId,
+        };
+        if ("isDefault" in model && model.isDefault === true) entry.is_default = true;
+        return entry;
       });
     },
   });

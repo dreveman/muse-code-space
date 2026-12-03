@@ -2228,7 +2228,7 @@ export function App() {
     staleTime: 5000,
     retry: false,
   });
-  const accessibleModels: { id: string; display_name: string }[] | undefined =
+  const accessibleModels: { id: string; display_name: string; is_default?: boolean }[] | undefined =
     modelsQuery.data?.access_checked ? modelsQuery.data.models : undefined;
   const customCompanionsQuery = useQuery({
     queryKey: ["custom-companions"],
@@ -5283,6 +5283,7 @@ export function App() {
                         }}><BackIcon /></button>
                       <TranscriptCompanion key={detailSession.id} name={detailAgentName}
                         companion={allCompanions.find((item) => item.name === detailAgentName)}
+                        models={accessibleModels}
                         summary={sessionTaskTitle(detailMenuSession)}
                         startedAt={detailSession.started_at}
                         events={transcriptEvents}
@@ -5497,6 +5498,7 @@ export function App() {
                       <button type="button" className="mobile-back-button" aria-label="Back to companions"
                         onClick={() => setMobileListOpen(true)}><BackIcon /></button>
                       <TranscriptCompanion name={startingDraft.draft.companionName} active starting activity="Starting"
+                        models={accessibleModels}
                         connecting={connectionLost || pilotUnavailable}
                         visible={!isNarrow || !mobileListOpen} />
                       <div className="chat-floating-actions">
@@ -5811,7 +5813,7 @@ export function App() {
                         {/* While connecting the catalog check has not completed, so an
                             "unavailable" verdict would be a guess; the header already
                             says the companion is connecting. */}
-                        {!promptConnectionLost && accessibleModels !== undefined && <CompanionAccessNotice access={detailModelAccess} modelName={displayModelLabel(detailModelId)} />}
+                        {!promptConnectionLost && accessibleModels !== undefined && <CompanionAccessNotice access={detailModelAccess} modelName={displayModelLabel(detailModelId, accessibleModels)} />}
                         <div className={`terminal-composer${activeMention ? " menu-open" : ""}`}>
                           <ComposerAttachmentStrip
                             attachments={attachments}
@@ -6732,6 +6734,7 @@ function LinkedConversationPane({
             key={detailSession.id}
             name={paneAgentName}
             companion={allCompanions.find((item) => item.name === paneAgentName)}
+            models={accessibleModels}
             summary={sessionTaskTitle(listSession ?? detailSession)}
             startedAt={detailSession.started_at}
             events={transcriptEvents}
