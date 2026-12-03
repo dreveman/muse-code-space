@@ -28,11 +28,25 @@ export function confirmedWritePath(details: ToolDetails | null, workspaceRoot: s
   return relativePath(match[2], workspaceRoot) === submitted ? submitted : null;
 }
 
+export function confirmedWritePaths(details: ToolDetails | null, workspaceRoot: string): string[] {
+  const single = confirmedWritePath(details, workspaceRoot);
+  if (single) return [single];
+  if (!details || details.tool !== "codemode" || !details.codemode?.calls?.length) return [];
+  const paths: string[] = [];
+  for (const call of details.codemode.calls) {
+    if (call.status !== "ok" || !call.writtenFile) continue;
+    const path = relativePath(call.writtenFile.path, workspaceRoot);
+    if (path) paths.push(path);
+  }
+  return paths;
+}
+
 export function ownedArtifactPaths(rows: readonly { toolDetails: string | null }[], workspaceRoot: string, parseDetails: (raw: string | null) => ToolDetails | null): string[] {
   const paths = new Set<string>();
   for (const row of rows) {
-    const path = confirmedWritePath(parseDetails(row.toolDetails), workspaceRoot);
-    if (path) paths.add(path);
+    for (const path of confirmedWritePaths(parseDetails(row.toolDetails), workspaceRoot)) {
+      paths.add(path);
+    }
   }
   return [...paths]; // rows are newest first; repeat writes keep first position
 }

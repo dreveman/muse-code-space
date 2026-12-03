@@ -1,4 +1,5 @@
 import type { ToolDetails } from "../../server/src/toolDetails";
+import { codemodeHeaderDetail, codemodeMetric } from "./codemodePresentation.ts";
 import { searchMetric, searchPreviewForTool } from "./searchOutput.ts";
 // File views use verified read results or confirmed native writes.
 // Unknown/failed calls keep their raw view.
@@ -291,7 +292,7 @@ export function fileMetric(preview: FilePreview): string {
   return `${preview.lines.length}${more} ${preview.lines.length === 1 && !preview.partial ? "line" : "lines"}`;
 }
 
-export type ToolViewKind = "plain" | "json" | "diff" | "file" | "command" | "agent-list" | "search" | "skill" | "todos" | "user-input";
+export type ToolViewKind = "plain" | "json" | "diff" | "file" | "command" | "agent-list" | "search" | "skill" | "todos" | "user-input" | "codemode";
 export type ToolPresentation = { adapterId: string; name: string; detail: string | null; view: ToolViewKind; showDuration: boolean; metric: string | null; command: string | null; emphasizeName: boolean };
 export type ToolContext = { label: string; details: ToolDetails | null; running: boolean; workspaceRoot: string };
 
@@ -446,6 +447,18 @@ function githubMonitorLabel(ctx: ToolContext, args: Record<string, unknown> | nu
 }
 const adapters: readonly ToolAdapter[] = [
   { id: "bash", tools: new Set(["bash"]), label: (ctx, args) => ({ name: ctx.running ? "Running bash" : "Ran bash", detail: bashDescription(args?.description) }), view: "command", command: bashCommand, emphasizeName: nonzeroBashExit },
+  {
+    id: "codemode",
+    tools: new Set(["codemode"]),
+    label: (ctx, _args, failed) => ({
+      name: ctx.running ? "Running codemode" : failed ? "Codemode failed" : "Ran codemode",
+      detail: codemodeHeaderDetail(ctx.details, ctx.running),
+    }),
+    view: "codemode",
+    showDuration: true,
+    metric: (ctx) => codemodeMetric(ctx.details),
+    emphasizeName: (ctx) => !ctx.running && (!!ctx.details?.failureReason || /^(failed|rejected|cancelled|canceled)$/i.test(ctx.details?.status ?? "")),
+  },
   { id: "read", tools: new Set(["read_file", "read"]), label: (ctx, args) => actionLabel("Reading", "Read", "Read failed", ctx, args), view: "file", showDuration: false, metric: fileStat },
   { id: "write", tools: new Set(["write_file", "write"]), label: (ctx, args) => actionLabel("Writing", "Wrote", "Write failed", ctx, args), view: "file", showDuration: false, metric: fileStat },
   { id: "edit", tools: new Set(["edit_file", "edit"]), label: (ctx, args) => actionLabel("Editing", "Edited", "Edit failed", ctx, args), view: "diff", showDuration: false },

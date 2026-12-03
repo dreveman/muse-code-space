@@ -187,6 +187,45 @@ For **each** provider the owner chooses:
      synced (the `syncPilotEvents` action). Sync before concluding a
      turn is stuck.
 
+### Optional: decision (classifier) and image models for `codemode`
+
+Companions run with Pi's `codemode` tool enabled by default (including
+`-e builtin:codemode` in VM mode). Because Pi's built-in decision
+(`models.classify`) and image (`models.generateImages`) catalogs are keyed
+to Pi's built-in provider IDs rather than custom `vm-*` aliases, a VM
+`models.json` containing only `vm-*` blocks exposes zero classifier or
+image models to `codemode`.
+
+For any of the following providers the owner has **already** approved and
+connected in Secure Vault, you may add a minimal built-in provider entry in
+the same managed `models.json` using that provider's approved request-time
+`apiKey` transport (for example `!python3 …/fetch_pi_vm_credential.py custom.<name>`):
+
+| Built-in provider ID | Vault credential | Host | Unlocks in `codemode` |
+| --- | --- | --- | --- |
+| `openai` | `custom.openai` | `https://api.openai.com/v1` | `openai/gpt-6-luna` (Decisions API) |
+| `openrouter` | `custom.openrouter` | `https://openrouter.ai/api/v1` | OpenRouter decision models (`~typesafe/jev-latest`, `typesafe/jev-1.14`, `cloudflare/clef*`, `openai/gpt-6-luna-decisions`, `google/gemini-decision-1`, etc.) and image models |
+| `typesafe` *(optional)* | `custom.typesafe` | `https://api.typesafe.ai/v1/` | `typesafe/jev-latest` |
+
+Example additions inside `"providers"` in the managed `models.json` (only
+include providers the owner chose to connect):
+
+```json
+"openai": {
+  "apiKey": "!python3 /home/hatch/workspace/muse-code-space-pilot/fetch_pi_vm_credential.py custom.openai"
+},
+"openrouter": {
+  "apiKey": "!python3 /home/hatch/workspace/muse-code-space-pilot/fetch_pi_vm_credential.py custom.openrouter"
+}
+```
+
+Adding these entries does **not** weaken the VM chat model gate:
+`pi-vm-policy.mjs` still restricts `/models` and chat turns strictly to
+`vm-*` entries listed in `pi-model-policy.json`, so built-in chat models
+remain hidden and refused while `codemode` can call `models.classify()` and
+`models.generateImages()` on those owner-connected credentials. Never add a
+built-in provider entry for a credential the owner did not connect.
+
 GitHub is separate and optional. Use the approved credential flow and the
 [GitHub broker setup](PILOT.md#github-broker) if requested. No GitHub
 credential changes model availability.

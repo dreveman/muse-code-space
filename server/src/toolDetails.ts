@@ -2,6 +2,34 @@ import type { PilotItem } from "./pilotEvents";
 
 export type ToolRef = { id: string; byteLen: number; availability: string; mediaType: string | null; kind: string | null };
 export type PatchSummary = { files: number; added: number; removed: number };
+export type CodemodeCallKind = "tool" | "classify" | "image";
+export type CodemodeCallStatus = "running" | "ok" | "error" | "cancelled";
+export type CodemodeCall = {
+  id: string;
+  kind: CodemodeCallKind;
+  name: string;
+  status: CodemodeCallStatus;
+  durationMs: number | null;
+  argsSummary: string | null;
+  rawArgs: string | null;
+  model: string | null;
+  costUsd: number | null;
+  error: string | null;
+  writtenFile?: { path: string; byteLen: number };
+  patchSummary?: PatchSummary;
+  outputPreview?: string;
+};
+export type CodemodeUsage = {
+  input: number;
+  output: number;
+  totalTokens: number;
+  costUsd: number | null;
+};
+export type CodemodeDetails = {
+  calls: CodemodeCall[];
+  omittedCalls?: number;
+  usage?: CodemodeUsage;
+};
 export type ToolDetails = {
   tool: string | null;
   status: string | null;
@@ -13,6 +41,7 @@ export type ToolDetails = {
   outputRef: ToolRef | null;
   patchRef: ToolRef | null;
   patchSummary: PatchSummary | null;
+  codemode?: CodemodeDetails;
 };
 
 function validRef(ref: PilotItem["outputRef"] | unknown): ToolRef | null {
@@ -39,8 +68,70 @@ function validWrittenFile(value: unknown): ToolDetails["writtenFile"] {
   return { path, byteLen };
 }
 
+const CODEMODE_KINDS = new Set<string>(["tool", "classify", "image"]);
+const CODEMODE_STATUSES = new Set<string>(["running", "ok", "error", "cancelled"]);
+
+function boundedString(value: unknown, max: number): string | null {
+  if (typeof value !== "string" || !value) return null;
+  return value.length > max ? value.slice(0, max) : value;
+}
+
+function validCodemode(value: unknown): CodemodeDetails | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+  const record = value as Record<string, unknown>;
+  if (!Array.isArray(record.calls)) return undefined;
+  const calls: CodemodeCall[] = [];
+  for (const raw of record.calls.slice(0, 200)) {
+    if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const id = boundedString(item.id, 240);
+    const name = boundedString(item.name, 120);
+    if (!id || !name) continue;
+    const kind = typeof item.kind === "string" && CODEMODE_KINDS.has(item.kind) ? item.kind as CodemodeCallKind : "tool";
+    const status = typeof item.status === "string" && CODEMODE_STATUSES.has(item.status) ? item.status as CodemodeCallStatus : "ok";
+    const durationMs = typeof item.durationMs === "number" && Number.isFinite(item.durationMs) && item.durationMs >= 0
+      ? Math.round(item.durationMs) : null;
+    const costUsd = typeof item.costUsd === "number" && Number.isFinite(item.costUsd) && item.costUsd >= 0
+      ? item.costUsd : null;
+    const writtenFile = validWrittenFile(item.writtenFile);
+    const patchSummary = validPatchSummary(item.patchSummary);
+    const outputPreview = boundedString(item.outputPreview, 1000);
+    calls.push({
+      id, kind, name, status, durationMs,
+      argsSummary: boundedString(item.argsSummary, 200),
+      rawArgs: boundedString(item.rawArgs, 2000),
+      model: boundedString(item.model, 200),
+      costUsd,
+      error: boundedString(item.error, 500),
+      ...(writtenFile && { writtenFile }),
+      ...(patchSummary && { patchSummary }),
+      ...(outputPreview && { outputPreview }),
+    });
+  }
+  const omittedCalls = typeof record.omittedCalls === "number" && Number.isSafeInteger(record.omittedCalls) && record.omittedCalls > 0
+    ? record.omittedCalls : undefined;
+  let usage: CodemodeUsage | undefined;
+  if (record.usage && typeof record.usage === "object" && !Array.isArray(record.usage)) {
+    const u = record.usage as Record<string, unknown>;
+    const input = typeof u.input === "number" && Number.isSafeInteger(u.input) && u.input >= 0 ? u.input : 0;
+    const output = typeof u.output === "number" && Number.isSafeInteger(u.output) && u.output >= 0 ? u.output : 0;
+    const totalTokens = typeof u.totalTokens === "number" && Number.isSafeInteger(u.totalTokens) && u.totalTokens >= 0
+      ? u.totalTokens : input + output;
+    const costUsd = typeof u.costUsd === "number" && Number.isFinite(u.costUsd) && u.costUsd >= 0 ? u.costUsd : null;
+    if (totalTokens > 0 || (costUsd !== null && costUsd > 0)) {
+      usage = { input, output, totalTokens, costUsd };
+    }
+  }
+  return {
+    calls,
+    ...(omittedCalls !== undefined && { omittedCalls }),
+    ...(usage && { usage }),
+  };
+}
+
 export function toolDetailsFromItem(item: PilotItem): ToolDetails {
   const writtenFile = validWrittenFile(item.writtenFile);
+  const codemode = validCodemode(item.codemode);
   return {
     tool: item.tool ?? null,
     status: item.status ?? null,
@@ -52,6 +143,7 @@ export function toolDetailsFromItem(item: PilotItem): ToolDetails {
     outputRef: validRef(item.outputRef),
     patchRef: validRef(item.patchRef),
     patchSummary: validPatchSummary(item.patchSummary),
+    ...(codemode && { codemode }),
   };
 }
 
@@ -61,6 +153,7 @@ export function parseToolDetails(raw: string | null): ToolDetails | null {
     const value = JSON.parse(raw) as Record<string, unknown>;
     if (!value || typeof value !== "object" || Array.isArray(value)) return null;
     const writtenFile = validWrittenFile(value.writtenFile);
+    const codemode = validCodemode(value.codemode);
     return {
       tool: typeof value.tool === "string" ? value.tool : null,
       status: typeof value.status === "string" ? value.status : null,
@@ -72,6 +165,7 @@ export function parseToolDetails(raw: string | null): ToolDetails | null {
       outputRef: validRef(value.outputRef),
       patchRef: validRef(value.patchRef),
       patchSummary: validPatchSummary(value.patchSummary),
+      ...(codemode && { codemode }),
     };
   } catch { return null; }
 }

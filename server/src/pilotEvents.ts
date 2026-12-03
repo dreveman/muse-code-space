@@ -31,6 +31,30 @@ export type PilotItem = {
   outputRef?: { id: string; byteLen: number; availability: string; mediaType?: string; kind?: string };
   patchRef?: { id: string; byteLen: number; availability: string; mediaType?: string; kind?: string };
   patchSummary?: { files: number; added: number; removed: number };
+  codemode?: {
+    calls: Array<{
+      id: string;
+      kind: "tool" | "classify" | "image";
+      name: string;
+      status: "running" | "ok" | "error" | "cancelled";
+      durationMs: number | null;
+      argsSummary: string | null;
+      rawArgs: string | null;
+      model: string | null;
+      costUsd: number | null;
+      error: string | null;
+      writtenFile?: { path: string; byteLen: number };
+      patchSummary?: { files: number; added: number; removed: number };
+      outputPreview?: string;
+    }>;
+    omittedCalls?: number;
+    usage?: {
+      input: number;
+      output: number;
+      totalTokens: number;
+      costUsd: number | null;
+    };
+  };
 };
 
 export function pilotReasoningSummary(item: PilotItem | undefined): string | null {
@@ -87,10 +111,17 @@ export function pilotToolSummary(argsJson: string | undefined): string | null {
 
 // Tool row label ("bash · $ echo hi") for any status, including inProgress:
 // tool rows appear when the tool starts and are updated when it finishes.
+function codemodeRowSummary(item: PilotItem): string | null {
+  const calls = item.codemode?.calls;
+  if (!Array.isArray(calls) || calls.length === 0) return null;
+  const total = calls.length + (item.codemode?.omittedCalls ?? 0);
+  return `${total} ${total === 1 ? "call" : "calls"}`;
+}
+
 export function pilotToolLabel(item: PilotItem | undefined): string | null {
   if (!item || item.kind !== "toolCall") return null;
   const tool = item.tool?.trim() || "tool";
-  const summary = pilotToolSummary(item.args);
+  const summary = tool.toLowerCase() === "codemode" ? codemodeRowSummary(item) : pilotToolSummary(item.args);
   return summary ? `${tool} · ${summary}` : tool;
 }
 
@@ -110,7 +141,7 @@ export function pilotToolText(item: PilotItem | undefined): string | null {
   if (!item || item.kind !== "toolCall") return null;
   if (item.status === "inProgress") return null;
   const tool = item.tool?.trim() || "tool";
-  const summary = pilotToolSummary(item.args);
+  const summary = tool.toLowerCase() === "codemode" ? codemodeRowSummary(item) : pilotToolSummary(item.args);
   return summary ? `${tool} · ${summary}` : tool;
 }
 

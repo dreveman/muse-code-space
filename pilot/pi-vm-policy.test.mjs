@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
-import { parseVmModelPolicy, readyVmProviders, vmProviderForModel } from "./pi-vm-policy.mjs";
+import { parseVmModelPolicy, readyVmProviders, vmPiArgs, vmProviderForModel } from "./pi-vm-policy.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const route = { id: "vm-approved", api: "openai-responses", baseUrl: "https://approved.invalid/v1", credential: "custom.vm-demo" };
@@ -28,6 +28,8 @@ test("VM routes match only custom provider ID, exact base URL, and API; old Muse
   assert.equal(vmProviderForModel(await readyVmProviders(config, async () => false), model), null);
   assert.equal(vmProviderForModel(await readyVmProviders(config, async () => { throw Error("unavailable"); }), model), null);
   assert.ok(vmProviderForModel(await readyVmProviders(config, async (name) => name === route.credential), model));
+  assert.ok(vmPiArgs("/managed-pi", { companion: true }).includes("builtin:codemode"));
+  assert.ok(!vmPiArgs("/managed-pi").includes("builtin:codemode"));
 });
 
 test("VM pilot is healthy but unavailable before credentials and refuses turns after revocation", { timeout: 30000 }, async (t) => {

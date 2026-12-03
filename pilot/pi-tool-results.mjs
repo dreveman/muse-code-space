@@ -3,8 +3,16 @@
 const MAX_FILE_BYTES = 256 * 1024;
 const MAX_PATCH_BYTES = 2 * 1024 * 1024;
 const MAX_FULL_ARGS = 128 * 1024;
+const MAX_CODEMODE_CALLS = 200;
+const MAX_CODEMODE_RAW_ARGS = 2000;
+const MAX_CODEMODE_OUTPUT_PREVIEW = 1000;
 
 const safePath = (path) => typeof path === "string" && path.length > 0 && path.length <= 1000 && !/[\x00-\x1f\x7f<>]/.test(path);
+const collapse = (value, max = 180) => {
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  return text ? (text.length > max ? `${text.slice(0, max - 1)}…` : text) : null;
+};
 
 export function toolArguments(tool, args) {
   if (args === undefined) return undefined;
@@ -15,7 +23,95 @@ export function toolArguments(tool, args) {
     // corrupting JSON via a string slice. Confirmed write metadata is separate.
     return JSON.stringify(safePath(args?.path) ? { path: args.path } : {});
   }
+  if (tool === "codemode") {
+    if (Buffer.byteLength(json) <= MAX_FULL_ARGS) return json;
+    if (typeof args?.code === "string") {
+      return JSON.stringify({ code: args.code.slice(0, 64 * 1024), truncated: true });
+    }
+    return JSON.stringify({ truncated: true });
+  }
   return json.slice(0, 16000);
+}
+
+function summarizeCodemodeToolArgs(name, rawArgs) {
+  if (typeof rawArgs !== "string" || !rawArgs.trim()) return null;
+  let parsed;
+  try { parsed = JSON.parse(rawArgs); } catch { return collapse(rawArgs, 160); }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return collapse(rawArgs, 160);
+  const lower = name.toLowerCase();
+  if (["read", "read_file", "write", "write_file", "edit", "edit_file", "ls"].includes(lower) && typeof parsed.path === "string") {
+    return collapse(parsed.path, 160);
+  }
+  if (lower === "bash") {
+    if (typeof parsed.description === "string" && parsed.description.trim()) return collapse(parsed.description, 160);
+    if (typeof parsed.command === "string" && parsed.command.trim()) return collapse(`$ ${parsed.command}`, 160);
+  }
+  if (["grep", "search", "find"].includes(lower) && typeof parsed.pattern === "string") {
+    const p = collapse(parsed.pattern, 100);
+    const inPath = typeof parsed.path === "string" && parsed.path.trim() ? ` in ${collapse(parsed.path, 60)}` : "";
+    return p ? `“${p}”${inPath}` : null;
+  }
+  if (typeof parsed.description === "string" && parsed.description.trim()) return collapse(parsed.description, 160);
+  if (typeof parsed.path === "string" && parsed.path.trim()) return collapse(parsed.path, 160);
+  if (typeof parsed.title === "string" && parsed.title.trim()) return collapse(parsed.title, 160);
+  if (typeof parsed.command === "string" && parsed.command.trim()) return collapse(`$ ${parsed.command}`, 160);
+  if (typeof parsed.number === "number" && Number.isInteger(parsed.number) && parsed.number > 0) return `#${parsed.number}`;
+  for (const value of Object.values(parsed)) {
+    if (typeof value === "string" && value.trim()) return collapse(value, 160);
+  }
+  return null;
+}
+
+function normalizeCodemodeStatus(status) {
+  switch (String(status ?? "").toLowerCase()) {
+    case "running": case "inprogress": case "in_progress": return "running";
+    case "error": case "failed": return "error";
+    case "cancelled": case "canceled": case "aborted": return "cancelled";
+    default: return "ok";
+  }
+}
+
+export function adaptCodemodeDetails(details, usage, childMetaById) {
+  const rawCalls = Array.isArray(details?.calls) ? details.calls : [];
+  const calls = [];
+  for (let i = 0; i < Math.min(rawCalls.length, MAX_CODEMODE_CALLS); i++) {
+    const raw = rawCalls[i];
+    if (!raw || typeof raw !== "object") continue;
+    const id = typeof raw.id === "string" && raw.id ? raw.id.slice(0, 240) : `call-${i + 1}`;
+    const name = typeof raw.name === "string" && raw.name.trim() ? raw.name.trim().replace(/[\x00-\x1f\x7f]/g, "").slice(0, 120) : "tool";
+    const kind = name === "models.classify" ? "classify" : name === "models.generateImages" ? "image" : "tool";
+    const status = normalizeCodemodeStatus(raw.status);
+    const durationMs = Number.isFinite(raw.durationMs) && raw.durationMs >= 0 ? Math.round(raw.durationMs) : null;
+    const rawArgs = typeof raw.args === "string" ? raw.args.slice(0, MAX_CODEMODE_RAW_ARGS) : null;
+    const model = kind !== "tool" && rawArgs ? collapse(rawArgs, 200) : null;
+    const argsSummary = kind === "tool" ? summarizeCodemodeToolArgs(name, rawArgs) : null;
+    const costUsd = Number.isFinite(raw.cost) && raw.cost >= 0 ? Number(raw.cost) : null;
+    const error = typeof raw.error === "string" && raw.error.trim() ? raw.error.trim().slice(0, 500) : null;
+    const child = childMetaById?.get(id);
+    const entry = {
+      id, kind, name, status, durationMs, argsSummary, rawArgs, model, costUsd, error,
+      ...(child?.writtenFile ? { writtenFile: child.writtenFile } : {}),
+      ...(child?.patchSummary ? { patchSummary: child.patchSummary } : {}),
+      ...(child?.outputPreview ? { outputPreview: child.outputPreview.slice(0, MAX_CODEMODE_OUTPUT_PREVIEW) } : {}),
+    };
+    calls.push(entry);
+  }
+  const omittedCalls = Math.max(0, rawCalls.length - MAX_CODEMODE_CALLS);
+  let parsedUsage = null;
+  if (usage && typeof usage === "object") {
+    const input = Number.isFinite(usage.input) && usage.input >= 0 ? Math.round(usage.input) : 0;
+    const output = Number.isFinite(usage.output) && usage.output >= 0 ? Math.round(usage.output) : 0;
+    const totalTokens = Number.isFinite(usage.totalTokens) && usage.totalTokens >= 0 ? Math.round(usage.totalTokens) : input + output;
+    const costUsd = Number.isFinite(usage.cost?.total) && usage.cost.total >= 0 ? Number(usage.cost.total) : null;
+    if (totalTokens > 0 || (costUsd !== null && costUsd > 0)) {
+      parsedUsage = { input, output, totalTokens, costUsd };
+    }
+  }
+  return {
+    calls,
+    ...(omittedCalls > 0 ? { omittedCalls } : {}),
+    ...(parsedUsage ? { usage: parsedUsage } : {}),
+  };
 }
 
 // Pi's native `edit` supplies a single-file unified patch. Consume exact hunk
