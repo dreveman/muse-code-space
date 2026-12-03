@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEven
 import { companionModelAccess, computeCompanionStats, PI_DEFAULT_MODEL } from "../../server/src/companionModels";
 import { iconDonorCompanions } from "./Companions";
 import { CompanionAccessNotice } from "./CompanionAccess";
-import { displayModelLabel } from "./modelLabel";
+import { displayModelLabel, type CatalogModel } from "./modelLabel";
 import { agentNameHue } from "./agentColor";
 import { COMPANION_EFFORTS, customCompanionNameError, soulTemplate } from "./companionCustom";
 import "./companions.css";
@@ -28,7 +28,7 @@ const statLabels = [
 ] as const;
 
 export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, onCreate }: {
-  models?: readonly { id: string; display_name?: string }[];
+  models?: readonly CatalogModel[];
   existingNames: readonly string[];
   usedIconIds: readonly string[];
   busy: boolean;
@@ -181,7 +181,7 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
       {nameError && <p className="confirm-dialog-error" role="alert">{nameError}</p>}
 
       <div className="companion-card-access">
-        <CompanionAccessNotice access={access} modelName={displayModelLabel(modelId)} compact />
+        <CompanionAccessNotice access={access} modelName={displayModelLabel(modelId, models)} compact />
       </div>
 
       <dl className="companion-stats" aria-label="Working style ratings">
@@ -232,7 +232,7 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
             <dd>
               <select id="create-companion-model" className="companion-create-select" value={modelId} disabled={busy}
                 onChange={(event) => setModelId(event.target.value)}>
-                {modelOptions.map((id) => <option key={id} value={id}>{models?.find((m) => m.id === id)?.display_name ?? displayModelLabel(id)}</option>)}
+                {modelOptions.map((id) => <option key={id} value={id}>{displayModelLabel(id, models)}</option>)}
               </select>
             </dd>
           </div>

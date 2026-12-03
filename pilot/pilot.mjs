@@ -43,7 +43,7 @@ const STATE_DIR = join(STATE_BASE, "pi-v1"); // never reopen or replay Muse stat
 const REGISTRY_PATH = join(STATE_DIR, "sessions.json");
 const VM_MODE = process.argv.includes("--vm") || process.env.MUSE_CODE_SPACE_VM_MODE === "1";
 const VM_POLICY_PATH = process.env.MUSE_CODE_SPACE_VM_MODEL_POLICY ?? join(dirname(STATE_BASE), "pi-model-policy.json");
-const VM_MODEL_ERROR = "No eligible Pi model is available for this companion. Configure an approved VM provider and connect its Secure Vault credential.";
+const VM_MODEL_ERROR = "No eligible model is available for this companion. Configure an approved VM provider and connect its Secure Vault credential.";
 const readVmPolicy = () => readVmModelPolicy(VM_POLICY_PATH, join(dirname(STATE_BASE), "pi-vm-agent"));
 const WORKSPACES = process.env.MUSE_CODE_SPACE_WORKSPACES ?? HOME + "/workspace/code";
 const MAX_BUFFERED = 500;
@@ -360,7 +360,7 @@ async function openSession(id, meta) {
     const selected = meta.modelId && meta.modelId !== current ? await session.setModel(meta.modelId) : state?.model;
     if (vm && meta.modelId === current) await authorizeVmModel(vm.agentDir, selected);
     meta.modelId ||= current;
-    if (!meta.modelId) throw new Error("No model is configured. Configure a provider in Pi first.");
+    if (!meta.modelId) throw new Error("No model is configured. Configure a model provider first.");
     if (meta.name && state.sessionName !== meta.name) await session.rpc.command("set_session_name", { name: meta.name });
     entry.ready = true;
     saveRegistry();
@@ -974,7 +974,7 @@ async function deliverAgentMessage({ from, to, text }) {
   const match = findAgent(to);
   if (!match) return { ok: false, code: "unknown_agent", error: `no agent named "${to}" — use mcp__code_space__list_agents` };
   const target = await getEntry(match.logId);
-  if (!target) return { ok: false, code: "delivery_failed", error: "Could not reopen the recipient's Pi session." };
+  if (!target) return { ok: false, code: "delivery_failed", error: "Could not reopen the recipient's session." };
   if (from.kind === "agent" && target.logId === from.entry.logId) return { ok: false, code: "bad_request", error: "an agent can't message itself" };
   const toRef = { kind: "agent", name: target.meta?.name ?? target.logId, sessionId: target.logId };
   const queued = target.session.busy;
@@ -1694,7 +1694,7 @@ const server = createServer(async (req, res) => {
       if (!name) return json(res, 400, { error: "name required", code: "bad_request" });
       if (isReservedName(name)) return json(res, 409, { error: `"${name}" is reserved for the user's Muse assistant`, code: "reserved_name" });
       const canonical = await renameBackendSession(entry.session.sessionId, name);
-      if (!canonical) return json(res, 409, { error: "Pi rejected the name", code: "rename_rejected" });
+      if (!canonical) return json(res, 409, { error: "Rename rejected", code: "rename_rejected" });
       entry.meta.name = canonical;
       if (body.soul !== undefined) {
         entry.meta.soul = cleanSoul(body.soul);
@@ -1712,7 +1712,7 @@ const server = createServer(async (req, res) => {
     }
 
     if (req.method === "POST" && /^\/sessions\/[^/]+\/workflows\/[^/]+\/cancel$/.test(path)) {
-      return json(res, 501, { error: "Muse workflows are not supported by Pi.", code: "unsupported" });
+      return json(res, 501, { error: "Workflows are not supported.", code: "unsupported" });
     }
 
     // DELETE /sessions/:id -> { ok, sessionId, existed } (idempotent) | 409 turn_running
@@ -1864,7 +1864,7 @@ const server = createServer(async (req, res) => {
         }
         try {
           if (!richInputs.respond(entry, body.userInputId, answers) && !entry?.session.answerInput(body.userInputId, answers)) {
-            return json(res, 404, { error: "No pending Pi question", code: "input_not_pending" });
+            return json(res, 404, { error: "No pending question", code: "input_not_pending" });
           }
           return json(res, 200, { ok: true, userInputId: body.userInputId });
         } catch (error) { return json(res, 400, { error: error.message, code: "answer_rejected" }); }
@@ -1876,7 +1876,7 @@ const server = createServer(async (req, res) => {
       const entry = resolveEntry(decodeURIComponent(mInterrupt[1]));
       if (entry?.session.turn) richInputs.finish(entry.logId, entry.session.turn.turnId);
       const turnId = await entry?.session.interrupt();
-      if (!turnId) return json(res, 409, { error: "No active Pi turn", code: "interrupt_not_admitted" });
+      if (!turnId) return json(res, 409, { error: "No active turn", code: "interrupt_not_admitted" });
       return json(res, 200, { ok: true, turnId });
     }
 
@@ -1944,7 +1944,7 @@ const server = createServer(async (req, res) => {
         while (end < data.length && (data[end] & 0xc0) === 0x80) end--;
         return json(res, 200, { content: data.subarray(body.offsetBytes, end).toString("utf8"), encoding: "utf8", mediaType: isPatch ? "application/json" : "text/plain",
           byteLen: data.length, offsetBytes: body.offsetBytes, eof: end >= data.length });
-      } catch { return json(res, 404, { error: "Pi tool output not found" }); }
+      } catch { return json(res, 404, { error: "Tool output not found" }); }
     }
 
     const mTurn = path.match(/^\/sessions\/([^/]+)\/turns$/);
@@ -1952,7 +1952,7 @@ const server = createServer(async (req, res) => {
       const body = await readBody(req);
       if (typeof body.text !== "string" || !body.text.trim()) return json(res, 400, { error: "text required", code: "bad_request" });
       const entry = await getEntry(decodeURIComponent(mTurn[1]));
-      if (!entry) return json(res, 404, { error: "unknown or unavailable Pi session", code: "unknown_session" });
+      if (!entry) return json(res, 404, { error: "unknown or unavailable session", code: "unknown_session" });
       const seed = pendingSeeds.get(entry.logId);
       const text = (seed ? seed + "\n\n---\n\n" : "") + annotateAgentMention(body.text, entry);
       const t0 = Date.now();
@@ -1962,7 +1962,7 @@ const server = createServer(async (req, res) => {
         if (modelId === "pi-default") {
           const { models } = await catalog();
           modelId = models.find((m) => m.isDefault)?.modelId;
-          if (!modelId) throw new Error("No default model is configured in Pi.");
+          if (!modelId) throw new Error("No default model is configured.");
         }
         const turn = await entry.session.sendUserTurn({ input: buildTurnInputParts(text, body.attachments),
           ifBusy: body.ifBusy ?? "queue", modelId, reasoningEffort: body.reasoningEffort });

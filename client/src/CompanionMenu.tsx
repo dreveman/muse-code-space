@@ -96,7 +96,7 @@ export function CompanionMenu({ name, effort, icon, options, models, picking = f
             const content = <>
               <img src={companion.artwork.still} width={44} height={44} alt="" />
               <span className="companion-menu-identity"><strong>{companion.name}{locked && <CompanionLock />}</strong>
-                <small>{!browsing && locked ? "Unavailable in Pi" : companionRoleTitle(companion.role)}</small></span>
+                <small>{!browsing && locked ? "Model unavailable" : companionRoleTitle(companion.role)}</small></span>
               <CompanionMiniStats ratings={companion.stats} />
             </>;
             return <button type="button" key={companion.id} className="companion-menu-option"

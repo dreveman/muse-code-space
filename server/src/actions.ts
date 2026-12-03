@@ -202,6 +202,7 @@ const createSessionResponseSchema = z.object({
 const modelResponseSchema = z.object({
   id: z.string(),
   display_name: z.string(),
+  is_default: z.boolean().optional(),
 });
 
 const syncModelsResponseSchema = z.object({
@@ -995,7 +996,7 @@ async function resolveCompanionModel(ctx: Ctx, companion: AssignableCompanion,
     models = await readPilotModels(baseUrl);
   } catch { /* keep offline starts queueable */ }
   const access = companionModelAccess(companion, models);
-  if (access.status !== "ready") throw new Error("This model is unavailable. Configure an eligible Pi provider and its credentials.");
+  if (access.status !== "ready") throw new Error("This model is unavailable. Configure an eligible model provider and its credentials.");
   return access.modelId;
 }
 

@@ -22,9 +22,9 @@ export class PiSession {
 
   async setModel(id) {
     const split = typeof id === "string" ? id.indexOf("/") : -1;
-    if (split < 1 || split === id.length - 1) throw new Error("Choose a Pi model as provider/model.");
+    if (split < 1 || split === id.length - 1) throw new Error("Choose a model as provider/model.");
     const model = await this.rpc.command("set_model", { provider: id.slice(0, split), modelId: id.slice(split + 1) });
-    if (piModelId(model) !== id) throw new Error(`Pi did not select ${id}`);
+    if (piModelId(model) !== id) throw new Error(`Could not select model ${id}`);
     if (this.authorizeModel) await this.authorizeModel(model);
     this.modelId = id;
     return model;
@@ -171,7 +171,7 @@ export class PiSession {
       } catch { cancel(); return; }
     } else {
       const options = method === "confirm" ? ["Yes", "No"] : Array.isArray(e.options) ? e.options : [];
-      questions = [{ id: e.id, header: String(e.title ?? "Pi").slice(0, 120), question: String(e.message ?? e.title ?? "Pi needs your input").slice(0, 2000),
+      questions = [{ id: e.id, header: String(e.title ?? "Question").slice(0, 120), question: String(e.message ?? e.title ?? "Input needed").slice(0, 2000),
         selection: { mode: "single" }, options: options.map((label) => ({ label })) }];
     }
     const data = { userInputId: e.id, turnId: turn.turnId, autoResolutionMs: timeout, questions };
@@ -207,7 +207,7 @@ export class PiSession {
       }
       turn.blocks.set(index, block);
     } else if (e.type === "message_end" && e.message?.role === "assistant") {
-      if (e.message.stopReason === "error") turn.error = String(e.message.errorMessage ?? "Pi provider request failed").slice(0, 500);
+      if (e.message.stopReason === "error") turn.error = String(e.message.errorMessage ?? "Model provider request failed").slice(0, 500);
       if (!turn.messageId) turn.messageId = randomUUID();
       const content = Array.isArray(e.message.content) ? e.message.content : [{ type: "text", text: piText(e.message.content) }];
       for (const [index, block] of content.entries()) {
