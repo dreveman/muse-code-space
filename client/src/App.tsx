@@ -4,7 +4,7 @@ import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffec
 import { api, type ApiResponse } from "./api";
 import { getWorkingLabel } from "./workingLabel";
 import { shouldSnapToBottom, shouldFollowTranscript } from "./scrollSnap";
-import { agentVisualStatus, transcriptAtBottom, type AgentVisualStatus } from "./agentStatus";
+import { agentVisualStatus, pinTranscriptToBottom, transcriptAtBottom, type AgentVisualStatus } from "./agentStatus";
 import { AccomplishmentCelebrationEvent, artworkForCompanionName, CompanionContact, CompanionWelcome, companions, customCompanionToCompanion, registerCustomCompanionArtwork, type Companion } from "./Companions";
 import { parseAccomplishmentNotice } from "../../server/src/companionStatistics";
 import { CreateCompanionCard, type CreateCompanionInput } from "./CreateCompanionCard";
@@ -3333,7 +3333,7 @@ export function App() {
         setShowScrollToBottom(!transcriptAtBottom(terminalBody));
       } else {
         followTranscriptRef.current = true;
-        terminalBody.scrollTop = terminalBody.scrollHeight;
+        pinTranscriptToBottom(terminalBody);
         setShowScrollToBottom(false);
       }
       lastScrollMetricsRef.current = {
@@ -3368,7 +3368,7 @@ export function App() {
       return;
     }
     if (terminalBody) {
-      terminalBody.scrollTop = terminalBody.scrollHeight;
+      pinTranscriptToBottom(terminalBody);
       lastScrollMetricsRef.current = {
         sessionId: detailSessionId,
         scrollHeight: terminalBody.scrollHeight,
@@ -3388,7 +3388,7 @@ export function App() {
     // who deliberately scrolled up.
     const measure = () => {
       if (followTranscriptRef.current) {
-        body.scrollTop = body.scrollHeight;
+        pinTranscriptToBottom(body);
         setShowScrollToBottom(false);
       } else {
         const prev = lastScrollMetricsRef.current;
@@ -3423,7 +3423,7 @@ export function App() {
     const frame = requestAnimationFrame(() => {
       const body = terminalBodyRef.current;
       if (body) {
-        body.scrollTop = body.scrollHeight;
+        pinTranscriptToBottom(body);
         markVisibleRead();
       }
     });
@@ -3505,7 +3505,7 @@ export function App() {
       // cleared the follow flag in between; the pre-resize snapshot is
       // the authority here, not the flag's current value.
       followTranscriptRef.current = true;
-      body.scrollTop = body.scrollHeight;
+      pinTranscriptToBottom(body);
       setShowScrollToBottom(false);
     });
     return () => cancelAnimationFrame(frame);
@@ -5707,7 +5707,7 @@ export function App() {
                           const body = terminalBodyRef.current;
                           if (!body) return;
                           followTranscriptRef.current = true;
-                          body.scrollTop = body.scrollHeight;
+                          pinTranscriptToBottom(body);
                           setShowScrollToBottom(false);
                           markVisibleRead();
                         }}>
@@ -6646,7 +6646,7 @@ function LinkedConversationPane({
         setShowScrollToBottom(!transcriptAtBottom(body));
       } else {
         followTranscriptRef.current = true;
-        body.scrollTop = body.scrollHeight;
+        pinTranscriptToBottom(body);
         setShowScrollToBottom(false);
       }
       lastScrollMetricsRef.current = {
@@ -6675,7 +6675,7 @@ function LinkedConversationPane({
       };
       return;
     }
-    body.scrollTop = body.scrollHeight;
+    pinTranscriptToBottom(body);
     lastScrollMetricsRef.current = {
       sessionId,
       scrollHeight: body.scrollHeight,
@@ -6812,7 +6812,7 @@ function LinkedConversationPane({
               const body = terminalBodyRef.current;
               if (!body) return;
               followTranscriptRef.current = true;
-              body.scrollTop = body.scrollHeight;
+              pinTranscriptToBottom(body);
               setShowScrollToBottom(false);
               sessionScrollStateRef.current.set(sessionId, { scrollTop: body.scrollTop, follow: true });
             }}
