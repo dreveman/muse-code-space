@@ -418,7 +418,13 @@ existing summaries.
 **Code Space watchdog hook.** Copy `<repo>/hooks/code-space-watchdog.sh` and
 `<repo>/hooks/code-space-watchdog-state.py` together to `~/hooks/scripts/`, make
 the shell script executable, and update the existing `hooks.add` hook
-with ID `code-space-watchdog` and `poll_interval_secs: 15`. The worker handles
+with ID `code-space-watchdog` and `poll_interval_secs: 15`. **Never edit a
+file under `~/hooks/scripts/` without re-registering its hook with
+`hooks.update` immediately after: a changed script makes every poll fail
+admission ("The hook script changed") silently, so the watchdog — health
+checks, identity sync, and the icon sync in step 6 — simply stops running
+with no error to the user. Verify with `hooks.logs` that polls run clean
+after any script change.** The worker handles
 infrastructure health issues and `sessions_needing_summary` by reading each
 session through `getSession` and setting a concise `setSessionSummary`.
 Use the shared job prompt for that worker too. The shell hook now checks
