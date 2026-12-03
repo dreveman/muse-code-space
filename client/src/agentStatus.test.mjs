@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { agentVisualStatus, transcriptAtBottom } from "./agentStatus.ts";
+import { agentVisualStatus, pinTranscriptToBottom, transcriptAtBottom } from "./agentStatus.ts";
 import { countsAsUnread, isLifecycleMessage } from "../../server/src/transcriptVisibility.ts";
 
 const agent = (status, output_revision, seen_output_revision) => ({ status, output_revision, seen_output_revision });
@@ -40,6 +40,21 @@ test("only visible agent output counts as unread, not our prompts or lifecycle n
   const notice = { kind: "system", content: "Continuation picked up by supervisor" };
   assert.equal(isLifecycleMessage(notice), true);
   assert.equal(countsAsUnread(notice), false);
+});
+
+test("pinning a reversed transcript targets zero and does not write again while idle", () => {
+  for (const initialOffset of [0, -80, 64, -0.5]) {
+    let offset = initialOffset;
+    const writes = [];
+    const element = {
+      get scrollTop() { return offset; },
+      set scrollTop(value) { writes.push(value); offset = value; },
+    };
+    pinTranscriptToBottom(element);
+    pinTranscriptToBottom(element);
+    assert.equal(offset, 0);
+    assert.deepEqual(writes, initialOffset === 0 ? [] : [0]);
+  }
 });
 
 test("bottom detection tolerates rounding and iOS bottom overscroll, but not unread output below the viewport", () => {
