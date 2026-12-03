@@ -20,7 +20,7 @@ import {
 import { CUSTOM_COMPANION_LIMIT } from "./companionCustom";
 import { CompanionMenu } from "./CompanionMenu";
 import { CompanionAccessNotice } from "./CompanionAccess";
-import { companionModelAccess, orderCompanionsByAccess, PAID_COMPANION_MODELS } from "../../server/src/companionModels";
+import { companionModelAccess, orderCompanionsByAccess } from "../../server/src/companionModels";
 import { displayModelLabel } from "./modelLabel";
 import { TranscriptCompanion } from "./TranscriptCompanion";
 import { CompanionTunedBadge, completeSpotifyOAuthInBrowser, useSpotifyCompanionVolumeSync } from "./SpotifyMusic";
@@ -1463,6 +1463,7 @@ function UserInputCard({
                       <span>
                         <span className="user-input-option-label">{option.label}</span>
                         {option.description && <span className="user-input-option-desc">{option.description}</span>}
+                        {option.preview?.content && <span className="user-input-option-preview">{option.preview.content}</span>}
                       </span>
                     </label>
                   );
@@ -2209,7 +2210,8 @@ export function App() {
     staleTime: 5000,
     retry: false,
   });
-  const accessibleModels = modelsQuery.data?.access_checked ? modelsQuery.data.models : undefined;
+  const accessibleModels: { id: string; display_name: string }[] | undefined =
+    modelsQuery.data?.access_checked ? modelsQuery.data.models : undefined;
   const customCompanionsQuery = useQuery({
     queryKey: ["custom-companions"],
     queryFn: () => api.listCustomCompanions({}),
@@ -2993,7 +2995,7 @@ export function App() {
   const effort = storedPreference?.reasoning_effort ?? companionEffort ?? "high";
   const detailModelId = storedPreference?.model_id ?? "";
   const detailModelAccess = companionModelAccess({ model: { preferredId: detailModelId,
-    ifUnavailable: Object.hasOwn(PAID_COMPANION_MODELS, detailModelId) ? "upgrade-required" : "use-catalog-default" } }, accessibleModels);
+    ifUnavailable: "unavailable" } }, accessibleModels);
   const detailModelBlocked = detailModelAccess.status !== "ready";
 
   const transcriptEvents = useMemo(

@@ -1,5 +1,4 @@
-// Picker choices belong to the selected agent (or unsent draft), not to
-// the whole App. Existing agents persist model/effort immediately.
+// Composers select a companion, not a model or effort.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
@@ -10,11 +9,11 @@ const root = path.dirname(fileURLToPath(import.meta.url));
 const app = readFileSync(path.join(root, "App.tsx"), "utf8");
 const actions = readFileSync(path.join(root, "../../server/src/actions.ts"), "utf8");
 
-test("all composers show companion controls instead of model and effort pickers", () => {
+test("all composers show companion controls, not a model picker", () => {
   assert.equal((app.match(/<CompanionMenu/g) ?? []).length, 3);
   assert.ok(!app.includes("ModelEffortMenu"));
   assert.ok(!app.includes("choosePreference"));
-  assert.ok(!app.includes("model_id: queued.model"), "the client cannot override the roster model");
+  assert.ok(!app.includes('aria-label="Model for this session"'));
   assert.ok(app.includes('storedPreference?.reasoning_effort ?? companionEffort ?? "high"'));
 });
 
@@ -27,8 +26,8 @@ test("handoffs keep the task and use the selected companion's defaults", () => {
   assert.ok(!action.includes("updatedAt:") && !action.includes("workspaceRoot:") && !action.includes(".insert(schema.outputEvents)"));
 });
 
-test("first sends use server-selected agent defaults", () => {
-  assert.ok(!app.includes("model_id: queued.model") && !app.includes("reasoning_effort: queued.effort"));
+test("first sends always use the selected companion defaults", () => {
+  assert.ok(!app.includes("modelOverride") && !app.includes("reasoning_effort: queued.effort"));
   const create = actions.slice(actions.indexOf("createSession: defineAction({"), actions.indexOf("deleteSession: defineAction({"));
   assert.ok(create.includes("resolveCompanionModel(ctx, agent, models)") && create.includes("reasoningEffort: effort"));
   assert.ok(create.includes("reasoningEffortSchema.parse(agent.effort)"));

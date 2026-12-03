@@ -1,248 +1,107 @@
-# Install and operate Muse Code Space (Muse assistant guide)
+# Install Pi-backed Code Space on a Muse VM
 
-This guide is for **you, the user's Muse assistant**, not for a coding agent
-inside Code Space. Read `AGENTS.md`, `docs/PILOT.md` and this guide before doing
-anything destructive. Keep the app, pilot and credential relay as **separate
-components**. On this platform the app is a Hatch TypeScript web artifact;
-cloning a repository does not install or publish that artifact by itself.
+The Muse assistant can still coordinate Code Space, but companion execution
+now uses **Pi**. The pilot uses VM mode and does not install the Muse Code
+CLI, Muse SDK, or old model credential relay. An installation can be healthy
+with **zero** models: every companion stays unavailable until an eligible
+provider and its Secure Vault credential are set up.
 
-## First: provision credentials in Secure Vault (required gate)
+## 0. Provision Pi through the platform
 
-Do this **before** every other step in this guide — before cleanup, before
-`install.sh`, before publishing the app. An install can complete every
-mechanical step and still be useless because a credential is missing: the
-relay authenticates every model request through the user's Secure Vault
-credential, so without it every agent turn fails with an auth error that
-only surfaces after the install looks done. Collect and verify the
-credentials up front, while the fix is still "ask the user," not "debug a
-finished install."
-
-**Never ask the user to paste a secret in chat.** Every credential below is
-stored through the platform's Secure Vault flow (the secure entry card /
-API-access flow), which the assistant never sees the value of. Secure Vault
-has **no read-back**: no tool can retrieve a stored value, so each
-credential must be verified by *issuance*, not inspection — request a
-surrogate for the entry and confirm the credential service issues one.
-
-1. **Meta Model API credential — critical, gates the install.** The user
-   must have a custom Secure Vault API credential named
-   `custom.meta-model-api` holding their Meta Model API key. If it is not
-   already stored, walk the user through storing it now via the Secure
-   Vault API-access flow. Then verify: a surrogate (`hsurr:*`) can be
-   issued for `custom.meta-model-api`. **If the credential is missing or
-   cannot be issued, stop here and report that.** Do not run the installer
-   and do not publish the app; there is no partial install worth having
-   without it. (The `## Credentials` section under Step 1 explains how the
-   relay consumes this credential, including the sentinel `auth.json` —
-   that mechanism is why no real key ever lands on the pilot host.)
-2. **GitHub broker credential — optional, ask once, now.** Ask the user
-   whether Code Space sessions should have GitHub access. If yes, have
-   them create a fine-grained GitHub PAT (Contents + Pull requests
-   read/write, **selected repositories only**) and store it through Secure
-   Vault as a custom API credential named `custom.github-broker`, then
-   verify a surrogate can be issued for it the same way. If they decline,
-   note the choice and proceed — the broker stays up and reports a clear
-   credential error until one is provisioned, and this step can be done
-   later without reinstalling. If the user instead plans GitHub **App**
-   mode (full git transport), tell them to have the App ID, installation
-   ID, and private key ready for the post-install setup dialog: the App
-   private key is **not** stored in Secure Vault (it cannot be — the pilot
-   must hold the real key to mint tokens, and the vault has no read-back);
-   it is entered in the app's GitHub setup dialog and held in a host-local
-   600 file written by the pilot, as described in `## Credentials` below.
-
-Record which credentials verified before moving on, and say so in your
-first progress report. This gate is also reproduced verbatim in
-`docs/INSTALL_PROMPT.md`, the copy-paste prompt that starts an install, so
-the requirement reaches the installing assistant even when the guide itself
-is only skimmed.
-
-## 0. Confirm prerequisites and clean up the unreleased test install
-
-1. Confirm you have access to the web-artifact builder interface and its
-   current **artifacts skill/instructions**. Those are authoritative for the
-   exact plan → build → audit → submit procedure. If unavailable, stop and
-   report that the app cannot be published from this environment. Do not use
-   `bun run build`, hand-edit `.space-build/`, or claim a local build deployed.
-2. Confirm the pilot host has Node, Python 3, systemd (for automatic startup),
-   the required Muse CLI/SDK and `sessionMcp` capability, and its credential relay
-   setup. See `docs/PILOT.md`. **Check the
-   capability grant**, not just a version number. If a binary cannot grant
-   required per-session MCP, do not start Code Space agents with it: they
-   would have no agent-to-agent messaging.
-3. This is a clean break from the unreleased test installation: do **not**
-   migrate its pilot registry, transcripts, config or test sessions. Remove
-   test sessions through app actions or supported artifact data operations,
-   never by running sqlite or scripts against managed `app.db`. Remove only
-   their identified workspaces; never wipe the shared `~/workspace/code/`
-   parent. After the clean cutover, treat new session state as durable.
-4. The repository is `https://github.com/dreveman/muse-code-space.git`.
-   On the builder host, clone it directly into the artifact source location:
+1. Ask the VM operator for a platform-approved Pi build with RPC support,
+   including `get_available_models` and `agent_settled`, and the built-in MCP
+   extension. Prefer the VM image or an operator-provided signed/pinned
+   package. The Meta developer-machine command `feature install pi` is only
+   appropriate if the VM owner confirms it is supported and allowed on this
+   VM. Do not use an unapproved public installer, mirror, or proxy to work
+   around a denied install. If no approved build is available, stop here.
+2. Put the approved executable on the pilot service user's PATH, or set
+   `MUSE_CODE_SPACE_PI_BIN` to its absolute path. Check `pi --version` and
+   that Node.js 20+, Python 3, curl, and git are installed. Use the correct
+   service account and HOME for this VM; do not copy another user's Pi
+   profile or credentials onto it.
+3. Use the same reviewed checkout revision on the builder and pilot hosts.
+   Run only on the intended VM, with permission to install its systemd units:
 
    ```bash
-   mkdir -p ~/workspace/github/dreveman
-   git clone https://github.com/dreveman/muse-code-space.git \
-     ~/workspace/github/dreveman/muse-code-space
+   cd ~/workspace/github/dreveman/muse-code-space
+   pilot/install.sh
    ```
 
-   If the checkout already exists, do not clone over it: inspect its remote
-   and working tree, then use the artifact's edit workflow to update it
-   without discarding local work. Check tracked files for credentials and
-   runtime data before publication. If the pilot runs on a different host,
-   clone the same repository there as well; the pilot installer uses that
-   host's checkout.
+   The installer launches Pi pilot VM mode. With `--no-enable` use
+   `node pilot.mjs --vm` for a manual launch; do not omit `--vm`. On an
+   upgrade the installer preserves runtime state. Decommission a legacy
+   Muse model relay separately with operator approval; the Pi pilot never
+   uses it. There is no automatic migration of Muse sessions.
 
-### Retire the old generic services first
+## 1. Approve an endpoint and connect a model credential
 
-If `muse-pilot.service`, `muse-relay.service`, an old watchdog cron entry,
-`~/workspace/muse-pilot/`, or `~/.config/muse-pilot/` exist, **verify that
-these belong to this Code Space test deployment**. Inspect the old units'
-`ExecStart`/`WorkingDirectory` and the cron command. If they point elsewhere,
-stop and ask rather than touching someone else's Muse services. Otherwise
-stop and disable the old watchdog and units, remove only those verified old
-unit files/runtime/config, and reload systemd. No old state is copied. The
-new installer refuses occupied ports, so finish this cleanup before it runs.
+**Do not treat reachability as approval.** Obtain the exact model API base
+URL, protocol, and authorized authentication setup from the Muse/Hatch
+owner. Use the platform-approved inference route. Do not try direct public
+provider hosts, disable Sentinel, or reuse the old `api.meta.ai` route or
+`custom.meta-model-api` credential; the pilot rejects that legacy setup.
+No model endpoint is allowlisted by default.
 
-## 1. Install or update the pilot (on the pilot VM)
+1. In Secure Vault, have the user connect a custom API credential for the
+   **approved** route, under its designated `custom.*` name. The connector
+   must be scoped to the exact domain and use the placement approved for
+   that route. Never ask the user to paste credentials in chat. Never write
+   real credentials or `hsurr:` surrogates into Pi configuration, source, or
+   logs. Check issuance by exit code only, as the pilot user:
 
-Pilot source comes from this repository's `pilot/` directory; runtime code
-and state are under `~/workspace/muse-code-space-pilot/`. Never edit runtime
-copies directly. On a shared pilot/builder host, use the checkout at
-`~/workspace/github/dreveman/muse-code-space`. On separate hosts, use the pilot
-host's clone of the same repository. The pilot's isolated Muse config and
-credentials belong under `~/.config/muse-code-space-pilot/muse/`.
+   ```bash
+   python3 ~/workspace/muse-code-space-pilot/check_pi_vm_credential.py custom.YOUR_APPROVED_CREDENTIAL
+   ```
 
-## Credentials
+2. Configure a **dedicated** Pi agent directory for the approved model route.
+   Use a custom provider ID starting with `vm-` and explicit model IDs in
+   `models.json`. The provider needs the VM owner's approved credential
+   transport; issuance alone is not a transport and Code Space does not
+   install a new external relay or pass raw Vault material to Pi. Follow
+   the platform's instructions for their supported auth wiring. If there
+   is no approved Pi-compatible transport yet, keep the catalog empty.
+   Only standard `anthropic-messages`, `openai-completions`, and
+   `openai-responses` are currently permitted in VM mode. Ambient Pi
+   profiles and user-installed extensions are not used for VM companions.
+3. The authorized operator writes `pi-model-policy.json` next to the
+   runtime's `state/` directory. Keep the policy and its dedicated Pi
+   directory protected from untrusted companion or project changes. This
+   is a configuration allowlist, not a substitute for VM egress isolation.
+   This example uses placeholders; it is **not** an approved route:
 
-You should already have completed the **credentials gate** at the top of
-this guide (Secure Vault entries stored and verified by issuance) before
-reaching this section; what follows is the reference for how each
-credential is consumed.
+   ```json
+   {
+     "version": 1,
+     "agentDir": "/absolute/operator-managed/path/to/pi-vm-agent",
+     "providers": [
+       {
+         "id": "vm-approved-provider",
+         "api": "openai-responses",
+         "baseUrl": "https://approved-endpoint.invalid/v1",
+         "credential": "custom.YOUR_APPROVED_CREDENTIAL"
+       }
+     ]
+   }
+   ```
 
-The standard install does **not** need a real CLI credential in `auth.json`.
-The pilot writes a sentinel placeholder that satisfies the CLI's startup
-check; real API authentication happens in the relay, which injects the
-`custom.meta-model-api` credential via surrogate on every request to
-`api.meta.ai`.
+   A missing/malformed policy, unverified credential, unlisted provider,
+   or mismatched base URL/API means no access. URLs match exactly after
+   normalizing the trailing slash; no wildcard hosts, credentials, query
+   parameters, or fragments. HTTP is accepted only for an explicitly
+   approved local loopback gateway; external routes must be HTTPS.
+   Restart the VM pilot after changing its managed Pi profile.
+4. Check `curl -fsS http://127.0.0.1:18791/models` as an operator. Before
+   setup it must return `{"models":[]}` and the Space should mark every
+   companion unavailable. After setup, only the approved model IDs should
+   appear. Run a disposable turn to verify that the authorized route
+   accepts the credential and actually serves a model; issuance/catalog
+   discovery is not proof of inference. Revoke the test credential and
+   confirm new turns are refused rather than falling back to another host.
 
-### Sentinel auth.json (standard install)
-
-`pilot/install.sh` writes a sentinel placeholder automatically:
-
-```json
-{"schema_version": 1, "providers": {"meta": {"api_key": "relay-provided-sentinel"}}}
-```
-
-The CLI sends this sentinel to the relay, the relay strips it and substitutes
-a fresh surrogate for `custom.meta-model-api`, and `api.meta.ai` accepts the
-request. The user must have connected `custom.meta-model-api` through Secure
-Vault (the relay cannot authenticate without it). If turns fail with auth
-errors, the `custom.meta-model-api` credential is missing, expired, or
-revoked — have the user reconnect it via Secure Vault.
-
-Never commit `auth.json` to the repo, copy it between hosts, or include it
-in snapshots. It is host-local, not source.
-
-### GitHub broker credential
-
-Code Space sessions get GitHub access through the loopback broker
-(`pilot/github_broker.py`, port 443); sessions only ever hold a sentinel.
-On this platform **Secure Vault has no read-back** — no tool can retrieve a
-stored secret value — so the vault cannot supply the contents of a
-credential file. The platform-native pattern is the same one the muse relay
-uses: a custom credential entry plus per-request surrogates.
-
-1. **Surrogate via custom entry (platform-native, preferred):** have the
-   user create a fine-grained GitHub PAT (Contents + Pull requests
-   read/write, **selected repositories only**) and store it through Secure
-   Vault as a custom API credential entry named `custom.github-broker`.
-   The credential service then issues `hsurr:*` surrogates for that entry.
-   Write the host-local broker config (it contains no secret):
-   `~/.config/muse-code-space-pilot/github-broker.json` (chmod 600) with
-   `{"mode": "surrogate", "credential_name": "custom.github-broker"}`,
-   then restart `muse-code-space-github-broker.service`. The broker
-   attaches fresh surrogates as Bearer. **Scope limit (verified live):**
-   surrogate mode covers the `gh`/API surface only — GitHub requires
-   Basic-with-token-password for git transport and rejects Bearer there,
-   while surrogates can only travel as Bearer, so `git clone/pull/push`
-   in surrogate mode fails with an explicit broker message. Full git
-   access needs App or PAT file mode below (broker holds a real token).
-2. **GitHub App (full git + gh, recommended for landing code):** run
-   `~/workspace/muse-code-space-pilot/setup-github-broker` in a Code Space
-   terminal. It prompts for the App ID and installation ID, reads the App
-   private key with terminal echo off (never paste the key to any agent in
-   chat; Secure Vault cannot be the source for this file), validates the
-   trio against GitHub, writes `github-broker.json` + the key (both 600),
-   restarts the broker, and verifies it. PAT file mode
-   (`{"mode": "pat", "token": …}` in the same JSON) works the same way for
-   operators who write the file securely out of band.
-
-`install.sh` never creates or overwrites this file; it only reports whether
-one is present. Without it the broker stays up and session git/gh calls fail
-with a clear `github broker credential error` until one is provisioned.
-The broker reads the file at startup; restart the broker service after
-provisioning or changing it.
-
-The VM installer requires the Muse binary path chosen for this host. Before
-running it, check the selected binary against the installed SDK and verify its
-`sessionMcp` handshake grant. Choose the correct credentials and egress proxy
-for this host.
-
-**Run the installer as the ordinary pilot account**, so its rendered systemd
-units use the correct `User=` and `HOME=`. Use its two-stage deployment if unit
-installation needs root:
-
-```bash
-cd ~/workspace/github/dreveman/muse-code-space  # or its pilot-host clone
-export MUSE_CODE_SPACE_RELAY_PORT=18790 MUSE_CODE_SPACE_PILOT_PORT=18791
-# Optional: pin a specific verified muse binary. If unset, install.sh downloads
-# the launcher from https://api.meta.ai/muse-launcher.sh, fetches the latest CLI,
-# and pins a copy at ~/.local/bin/muse-pilot.
-# export MUSE_CODE_SPACE_MUSE_BIN=/absolute/path/to/verified/muse
-./pilot/install.sh --no-enable --no-cron
-# Inspect the generated units for the expected User, HOME and Muse binary.
-sudo install -m 0644 \
-  ~/workspace/muse-code-space-pilot/muse-code-space-relay.service \
-  /etc/systemd/system/muse-code-space-relay.service
-sudo install -m 0644 \
-  ~/workspace/muse-code-space-pilot/muse-code-space-pilot.service \
-  /etc/systemd/system/muse-code-space-pilot.service
-sudo systemctl daemon-reload
-sudo systemctl enable muse-code-space-relay.service muse-code-space-pilot.service
-sudo systemctl restart muse-code-space-relay.service
-sudo systemctl restart muse-code-space-pilot.service
-# As the ordinary pilot account, install the project-specific watchdog cron:
-./pilot/install.sh --no-enable
-```
-
-`install.sh` checks port ownership before deploying and copies **all**
-runtime source modules, including `files.mjs`, without touching new `state/`.
-It sets up the pilot's Muse settings and writes a proxy environment file
-without putting credentials in Git. If the
-host has no systemd, follow `docs/PILOT.md` for a single supervised pilot and
-relay; do not start two pilots on one port. If ports `18790`/`18791` are
-occupied by other services, choose free values with the project's
-`MUSE_CODE_SPACE_RELAY_PORT` / `MUSE_CODE_SPACE_PILOT_PORT` settings. Note:
-the app's server defaults `MUSE_CODE_SPACE_PILOT_URL` to
-`http://127.0.0.1:18791`; there is currently no API mechanism to override
-it on a hosted artifact, so non-standard pilot ports are not supported.
-On a host without
-the VM relay (for example a local Mac), run the pilot from a normal terminal
-with `MUSE_CODE_SPACE_RELAY_URL=none` instead of installing VM units.
-
-Verify both services and the pilot's startup reconciliation before continuing:
-
-```bash
-systemctl status muse-code-space-relay.service muse-code-space-pilot.service \
-  --no-pager
-curl -fsS "http://127.0.0.1:${MUSE_CODE_SPACE_PILOT_PORT:-18791}/health"
-```
-
-`/health` must report `ok:true`, no unrecovered sessions, and the expected
-relay state. On failure inspect the unit journals and
-`~/workspace/muse-code-space-pilot/{pilot,relay}.log`; do not delete the
-new state or bypass the required MCP server. Restarts preserve each visible
-session id and its transcript (see `docs/PILOT.md`, Restart recovery).
+GitHub is separate and optional. Use the approved credential flow and the
+[GitHub broker setup](PILOT.md#github-broker) if requested. No GitHub
+credential changes model availability.
 
 ## 2. Install or update the web artifact (builder host)
 
@@ -320,8 +179,10 @@ repository there for `pilot/install.sh`; never transfer pilot state,
    `http://127.0.0.1:18791`, which matches the standard pilot install. Never
    publish auth tokens, runtime state or public pilot routes. The browser
    talks to app actions, not directly to the pilot.
-5. After audit/submit confirms success, reload the Space; verify `listModels`,
-   creation of a disposable agent, a completed turn, continuation, a terminal,
+5. After audit/submit confirms success, reload the Space and verify `listModels`.
+   If no approved provider is configured, verify that companions are unavailable.
+   Once the model gate is satisfied, verify creation of a disposable agent,
+   a completed turn, continuation, a terminal,
    `list_agents` / `send_message`, transcript persistence across restart, and
    an agent-written file opened in its tab. Do not interpret an absent old
    app DB as an instruction to import or delete pilot orphans automatically.

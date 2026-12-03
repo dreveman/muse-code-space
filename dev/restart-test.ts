@@ -2,7 +2,7 @@
 // checks that sessions survive and keep working.
 //
 //   bun run test:restart               # fake pilot (no muse needed)
-//   bun run test:restart --real        # real pilot + your machine's `muse serve`
+//   bun run test:restart --real        # real pilot + your configured Pi
 //
 // Runs its own pilot (port 18894) and dev server (port 4176) with throwaway
 // state under a temp dir, so it never touches the pilot/dev server you're
@@ -13,7 +13,7 @@
 //   1. restart the dev server (app worker + DB)
 //   2. restart the pilot (SIGTERM)
 //   3. crash the pilot (SIGKILL)
-//   4. kill `muse serve` under the pilot (real pilot only; it must respawn)
+//   4. kill the Pi companion worker (real pilot only; it must reopen)
 //   4a. crash the dev server with a freshly started tool still in progress
 //   5. restart the pilot with a freshly started tool still in progress:
 //      the turn must end visibly (never stay "running"), then continue
@@ -49,18 +49,16 @@ let dev: Subprocess | null = null;
 function startPilot() {
   const common = { MUSE_CODE_SPACE_PILOT_PORT: String(PILOT_PORT), PATH: process.env.PATH ?? "" };
   if (REAL) {
-    const muse = Bun.which("muse");
-    if (!muse) throw new Error("--real needs `muse` on PATH");
+    const pi = process.env.MUSE_CODE_SPACE_PI_BIN || Bun.which("pi");
+    if (!pi) throw new Error("--real needs a configured Pi executable");
     pilot = Bun.spawn(["node", join(ROOT, "pilot/pilot.mjs")], {
       env: {
         ...process.env,
         ...common,
-        MUSE_CODE_SPACE_MUSE_BIN: process.env.MUSE_CODE_SPACE_MUSE_BIN ?? muse,
-        MUSE_CODE_SPACE_RELAY_URL: process.env.MUSE_CODE_SPACE_RELAY_URL ?? "none",
+        MUSE_CODE_SPACE_PI_BIN: pi,
         MUSE_CODE_SPACE_PILOT_STATE_DIR: join(TMP, "pilot-state"),
         MUSE_CODE_SPACE_WORKSPACES: join(TMP, "workspaces"),
-        // Keep a lost mid-turn from waiting the default 5 minutes.
-        MUSE_CODE_SPACE_TURN_IDLE_TIMEOUT_MS: "45000",
+
       },
       stdout: Bun.file(join(TMP, "pilot.log")),
       stderr: Bun.file(join(TMP, "pilot.log")),
@@ -76,7 +74,8 @@ function startPilot() {
 
 function startDev() {
   dev = Bun.spawn(["bun", join(ROOT, "dev/server.ts")], {
-    env: { ...process.env, MUSE_CODE_SPACE_DEV_DIR: join(TMP, "dev"), MUSE_CODE_SPACE_DEV_PORT: String(DEV_PORT), MUSE_CODE_SPACE_PILOT_URL: PILOT_URL },
+    env: { ...process.env, MUSE_CODE_SPACE_DEV_DIR: join(TMP, "dev"), MUSE_CODE_SPACE_DEV_PORT: String(DEV_PORT), MUSE_CODE_SPACE_PILOT_URL: PILOT_URL,
+      ...(REAL ? { MUSE_CODE_SPACE_PILOT_STATE_DIR: join(TMP, "pilot-state", "pi-v1") } : {}) },
     stdout: Bun.file(join(TMP, "dev.log")),
     stderr: Bun.file(join(TMP, "dev.log")),
   });
@@ -224,18 +223,18 @@ async function scenario(name: string, run: () => Promise<string | void>) {
   }
 }
 
-// Kill `muse serve` under the real pilot; its death-watch must respawn it.
-async function killMuseServe() {
+// Kill a worker from the isolated real pilot; the next turn reopens it.
+async function killCompanionWorker() {
   if (!pilot) throw new Error("no pilot");
   const out = await new Response(Bun.spawn(["pgrep", "-P", String(pilot.pid)]).stdout).text();
   const pids = out.split(/\s+/).filter(Boolean);
-  if (pids.length === 0) throw new Error("no `muse serve` child under the pilot");
+  if (pids.length === 0) throw new Error("no Pi companion worker under the pilot");
   for (const pid of pids) process.kill(Number(pid), "SIGKILL");
   return pids.length;
 }
 
 async function main() {
-  log(`mode: ${REAL ? "real pilot + muse serve" : "fake pilot"}; state in ${TMP}`);
+  log(`mode: ${REAL ? "real pilot + Pi" : "fake pilot"}; state in ${TMP}`);
   startPilot();
   await waitPilot();
   startDev();
@@ -249,7 +248,7 @@ async function main() {
   await scenario("0. create a session and finish a turn", async () => {
     const res = await act<{ ok: boolean; error: string | null }>("createSession", {
       session_id: SESSION_ID,
-      title: "Milo",
+      title: "Poppy",
       prompt: prompt("quick"),
       workspaceRoot,
       });
@@ -301,11 +300,11 @@ async function main() {
   });
 
   if (REAL) {
-    await scenario("4. kill muse serve under the pilot", async () => {
-      const killed = await killMuseServe();
-      await sleep(3000); // the death-watch waits 2s before respawning
+    await scenario("4. kill the Pi companion worker", async () => {
+      const killed = await killCompanionWorker();
+      await sleep(300); // allow the pilot to observe the worker exit
       await waitPilot();
-      await continueTurn("after muse serve respawn");
+      await continueTurn("after Pi worker recovery");
       return `killed ${killed} process(es)`;
     });
   }
@@ -371,7 +370,7 @@ async function main() {
     await stop(pilot);
     const created = await act<{ ok: boolean; start_status: string }>("createSession", {
       session_id: offlineId,
-      title: "Pip",
+      title: "Remy",
       prompt: prompt("quick"),
       workspaceRoot,
       });

@@ -11,10 +11,10 @@ ARTIFACTS_DIR="${MUSE_CODE_SPACE_ARTIFACTS_DIR:-$HOME/workspace/ts-spaces}"
 
 ISSUES="[]"
 
-# ---- Check 1: pilot/relay systemd units and services ----
+# ---- Check 1: Pi pilot systemd service ----
 # Use systemctl (not raw file-path checks) — the poller may run in a mount
 # namespace where /etc/systemd/system isn't visible.
-for unit in muse-code-space-pilot.service muse-code-space-relay.service; do
+for unit in muse-code-space-pilot.service; do
   if ! systemctl cat "$unit" > /dev/null 2>&1; then
     ISSUES=$(echo "$ISSUES" | jq --arg u "$unit" '. + [{type:"missing_unit", unit:$u}]')
   elif ! systemctl is-active --quiet "$unit" 2>/dev/null; then

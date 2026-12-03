@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
-import { companionModelAccess, computeCompanionStats, PAID_COMPANION_MODELS } from "../../server/src/companionModels";
+import { companionModelAccess, computeCompanionStats, PI_DEFAULT_MODEL } from "../../server/src/companionModels";
 import { iconDonorCompanions } from "./Companions";
 import { CompanionAccessNotice } from "./CompanionAccess";
 import { displayModelLabel } from "./modelLabel";
@@ -20,8 +20,6 @@ export type CreateCompanionInput = {
   effort: (typeof COMPANION_EFFORTS)[number];
 };
 
-const KNOWN_MODELS = ["muse-spark-1.3", "muse-wonder-1.0", "muse-wonder-full-1.0"];
-
 const statLabels = [
   ["speed", "Speed"],
   ["thoughtfulness", "Thoughtfulness"],
@@ -30,7 +28,7 @@ const statLabels = [
 ] as const;
 
 export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, onCreate }: {
-  models?: readonly { id: string }[];
+  models?: readonly { id: string; display_name?: string }[];
   existingNames: readonly string[];
   usedIconIds: readonly string[];
   busy: boolean;
@@ -45,7 +43,7 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
   const [description, setDescription] = useState("");
   const [skills, setSkills] = useState<string[]>([]);
   const [tradeOff, setTradeOff] = useState("");
-  const [modelId, setModelId] = useState("muse-spark-1.3");
+  const [modelId, setModelId] = useState(PI_DEFAULT_MODEL);
   const [effort, setEffort] = useState<(typeof COMPANION_EFFORTS)[number]>("medium");
   const [soul, setSoul] = useState(() => soulTemplate(""));
   const [soulEdited, setSoulEdited] = useState(false);
@@ -54,19 +52,14 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
   const [error, setError] = useState<string | null>(null);
   const iconWrapRef = useRef<HTMLDivElement>(null);
 
-  const modelOptions = useMemo(() => {
-    const ids = new Set<string>(KNOWN_MODELS);
-    for (const model of models ?? []) ids.add(model.id);
-    ids.add(modelId);
-    return [...ids];
-  }, [models, modelId]);
+  const modelOptions = [PI_DEFAULT_MODEL, ...new Set([...(models ?? []).map((m) => m.id), modelId].filter((id) => id !== PI_DEFAULT_MODEL))];
 
   const availableIcons = iconDonorCompanions.filter((option) => !usedIconIds.includes(option.id));
   const donor = iconId && iconId !== "custom" ? iconDonorCompanions.find((item) => item.id === iconId) : undefined;
   const portraitSrc = customImage && iconId === "custom" ? customImage : donor?.artwork.cardStill;
   const stats = computeCompanionStats(modelId, effort);
   const access = companionModelAccess(
-    { model: { preferredId: modelId, ifUnavailable: Object.hasOwn(PAID_COMPANION_MODELS, modelId) ? "upgrade-required" : "use-catalog-default" } },
+    { model: { preferredId: modelId, ifUnavailable: "unavailable" } },
     models,
   );
 
@@ -239,7 +232,7 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
             <dd>
               <select id="create-companion-model" className="companion-create-select" value={modelId} disabled={busy}
                 onChange={(event) => setModelId(event.target.value)}>
-                {modelOptions.map((id) => <option key={id} value={id}>{displayModelLabel(id)}</option>)}
+                {modelOptions.map((id) => <option key={id} value={id}>{models?.find((m) => m.id === id)?.display_name ?? displayModelLabel(id)}</option>)}
               </select>
             </dd>
           </div>

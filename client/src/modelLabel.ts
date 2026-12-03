@@ -2,6 +2,7 @@
 // variant gets a display label. Never guess at opaque model identifiers: an
 // unknown shape must be shown verbatim and still be sent unchanged to Muse.
 export function displayModelLabel(raw: string): string {
+  if (raw === "pi-default") return "Pi default";
   const parts = raw.split("-");
   const versionParts = parts.map((part, index) => /^\d+(?:\.\d+)+$/.test(part) ? index : -1).filter((index) => index >= 0);
   if (versionParts.length !== 1) return raw;

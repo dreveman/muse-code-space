@@ -27,6 +27,7 @@ export type PilotItem = {
   tool?: string;
   args?: string;
   visibleOutput?: string;
+  writtenFile?: { path: string; byteLen: number };
   outputRef?: { id: string; byteLen: number; availability: string; mediaType?: string; kind?: string };
   patchRef?: { id: string; byteLen: number; availability: string; mediaType?: string; kind?: string };
   patchSummary?: { files: number; added: number; removed: number };

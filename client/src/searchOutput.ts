@@ -14,24 +14,25 @@ const MAX_ROWS = 2000;
 const BOUNDED_NOTE = /^\[search traversal bounded: reason=(?:max_entries|max_matches|max_elapsed|skipped_files),/;
 const PATH_NOTE = /^note: requested path .+ does not exist; searched the other requested paths$/;
 
-// Muse's native search emits `path:line:match` and `path-line-context` in
-// text mode, one path per line in files mode, or typed JSONL. Any unexpected,
-// incomplete or ambiguous row falls back to the unchanged raw output.
+// Native grep and search both emit path/line matches. Keep unfamiliar or
+// ambiguous output raw instead of inventing paths, matches, or counts.
 export function searchPreviewForTool(details: ToolDetails | null): SearchPreview | null {
-  if (details?.tool?.toLowerCase() !== "search" || details.status !== "completed" || details.failureReason ||
+  const tool = details?.tool?.toLowerCase();
+  if (!details || (tool !== "search" && tool !== "grep") || details.status !== "completed" || details.failureReason ||
       !details.args || details.args.length > MAX_OUTPUT || details.output == null || details.output.length > MAX_OUTPUT) return null;
   let mode: unknown;
   try {
     const args: unknown = JSON.parse(details.args);
     if (!args || typeof args !== "object" || typeof (args as { pattern?: unknown }).pattern !== "string") return null;
-    mode = (args as { output_mode?: unknown }).output_mode ?? "text";
+    mode = tool === "grep" ? "text" : (args as { output_mode?: unknown }).output_mode ?? "text";
   } catch { return null; }
   if (!(["text", "content", "json", "files_with_matches"] as unknown[]).includes(mode)) return null;
   const storedBeyondPreview = details.outputRef?.availability === "available" &&
     details.outputRef.byteLen > new TextEncoder().encode(details.output).length;
   if (details.output === "" && (details.truncated || storedBeyondPreview)) return null; // not proof of zero matches
 
-  const lines = details.output.replace(/\r\n/g, "\n").split("\n");
+  const output = tool === "grep" && details.output.trim() === "No matches found" && !storedBeyondPreview && !details.truncated ? "" : details.output;
+  const lines = output.replace(/\r\n/g, "\n").split("\n");
   if (lines.at(-1) === "") lines.pop();
   if (lines.length > MAX_ROWS) return null;
   const groups = new Map<string, SearchGroup>();

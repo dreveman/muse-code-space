@@ -183,7 +183,7 @@ because the action transport returned without throwing.
 ## Restore the Code Space services after a host wipe
 
 A host replacement can wipe /etc while everything under the home directory
-survives, deleting the systemd units and stopping the pilot, relay, and
+survives, deleting the systemd units and stopping the Pi pilot and optional
 GitHub broker. When the wake reports missing units or an unhealthy pilot:
 
 1. Verify the outage is real before touching anything: the units are
@@ -194,17 +194,14 @@ GitHub broker. When the wake reports missing units or an unhealthy pilot:
    anything; a restart drops live sessions for no benefit.
 2. Restore from the pre-generated unit files in the pilot runtime directory
    (~/workspace/muse-code-space-pilot/ on a standard install): copy
-   muse-code-space-pilot.service, muse-code-space-relay.service,
-   muse-code-space-github-broker.service, muse-code-space-watchdog.service,
-   and muse-code-space-watchdog.timer into /etc/systemd/system/, run
-   systemctl daemon-reload, enable all units, restart the relay, then the
-   GitHub broker, then the pilot, and start the watchdog timer.
-3. Require the health gate before continuing the pass: GET /health returns
-   ok:true with the relay and GitHub broker up.
-4. Never read or run pilot/install.sh or the install guide during a watchdog
-   restore, and never run a full install: the installer re-pins and downloads
-   the Muse binary and rewrites credentials, none of which a service restore
-   needs — the pre-generated unit files are sufficient. Where the image has
-   no crontab binary, the */2 watchdog cron cannot be installed;
-   Restart=always in the units plus the systemd watchdog timer is the
-   coverage, not a failure.
+   the Pi pilot and, if configured, GitHub broker unit into /etc/systemd/system/,
+   reload systemd, and restore the supervision that was previously enabled.
+   Verify the generated pilot unit starts Pi with `--vm`; do not restore a
+   legacy Muse relay or a pilot that lacks VM mode. If only legacy units
+   survive, stop and ask for an authorized upgrade.
+3. Require `GET /health` to return `ok:true` before continuing the pass. An
+   empty `/models` catalog is expected when the approved provider or its
+   Secure Vault credential has not been set up; do not restart the pilot or
+   change credentials to try to fix an empty catalog.
+4. A watchdog restore is not a full installation. Do not run the installer,
+   provision credentials, or change the model allowlist on a watchdog wake.

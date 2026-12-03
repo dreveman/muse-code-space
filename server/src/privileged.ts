@@ -56,7 +56,7 @@ function pilotStateDir(): string {
   const configured = env.MUSE_CODE_SPACE_PILOT_STATE_DIR?.trim();
   if (configured) return configured.replace(/\/+$/, "");
   const home = env.HOME?.trim() || "/home/hatch";
-  return `${home}/workspace/muse-code-space-pilot/state`;
+  return `${home}/workspace/muse-code-space-pilot/state/pi-v1`;
 }
 
 function transcriptPath(pilotSessionId: string): string {

@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
+import { createServer } from "node:net";
+import { once } from "node:events";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -9,6 +11,7 @@ import museCodeSpaceExtension, {
   formatPublicWebUrl,
   formatStartupNotice,
   formatSummaryRequestPrompt,
+  invokeCodeSpaceAction,
   loadInboxCursor,
   loadPersistedPilotEnv,
   parseInlineEnvTokens,
@@ -98,6 +101,32 @@ test("resolveExtensionConfig mints a durable web token and formats http/https UR
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test("local inbox action completes on Content-Length even when the socket stays open", { timeout: 3000 }, async (t) => {
+  const dir = mkdtempSync(path.join(tmpdir(), "code-space-open-response-"));
+  const sockets = new Set();
+  const result = { ok: true, latest: 1, messages: [{ seq: 1, text: "Ready 👍" }] };
+  const server = createServer((socket) => {
+    sockets.add(socket);
+    socket.once("close", () => sockets.delete(socket));
+    let input = "";
+    socket.on("data", (chunk) => {
+      input += chunk;
+      if (!input.includes('"action":"readMuseMessages"')) return;
+      const body = JSON.stringify({ data: result });
+      socket.write(`HTTP/1.1 200 OK\r\nContent-Length: ${Buffer.byteLength(body)}\r\nConnection: keep-alive\r\n\r\n${body}`);
+    });
+  });
+  t.after(async () => {
+    for (const socket of sockets) socket.destroy();
+    await new Promise((resolve) => server.close(resolve));
+    rmSync(dir, { recursive: true, force: true });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const cfg = resolveExtensionConfig({ MUSE_CODE_SPACE_STATE_DIR: dir, MUSE_CODE_SPACE_PORT: String(server.address().port) });
+  assert.deepEqual(await invokeCodeSpaceAction(cfg, "readMuseMessages", { since: 0 }), result);
 });
 
 test("inbox cursor persistence and message formatting work cleanly", () => {

@@ -9,10 +9,10 @@
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
-import * as net from "node:net";
+import * as http from "node:http";
+import * as https from "node:https";
 import * as os from "node:os";
 import * as path from "node:path";
-import * as tls from "node:tls";
 import { fileURLToPath } from "node:url";
 
 export interface PiToolResult {
@@ -50,7 +50,7 @@ export interface PiExtensionAPI {
   ) => void;
   sendMessage: (
     message: { customType: string; content: string; display?: boolean },
-    options?: { triggerTurn?: boolean },
+    options?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
   ) => void;
 }
 
@@ -242,7 +242,8 @@ export function formatPublicWebUrl(cfg: CodeSpaceExtensionConfig): string {
 export function formatLocalActionUrl(cfg: CodeSpaceExtensionConfig): string {
   const hasTls = Boolean(cfg.tlsCert && cfg.tlsKey && fs.existsSync(cfg.tlsCert) && fs.existsSync(cfg.tlsKey));
   const scheme = hasTls ? "https" : "http";
-  return `${scheme}://127.0.0.1:${cfg.webPort}/actions`;
+  const host = cfg.webHost === "::1" || cfg.webHost === "[::1]" ? "[::1]" : "127.0.0.1";
+  return `${scheme}://${host}:${cfg.webPort}/actions`;
 }
 
 function ensureLoopbackNoProxy(): void {
@@ -258,83 +259,43 @@ function ensureLoopbackNoProxy(): void {
   process.env.no_proxy = value;
 }
 
-function rawLoopbackHttpRequest(
-  urlStr: string,
-  options: {
-    method?: string;
-    headers?: Record<string, string>;
-    body?: string;
-    timeoutMs?: number;
-  } = {},
+function directHttpRequest(
+  url: string,
+  options: { method?: string; headers?: Record<string, string>; body?: string; timeoutMs?: number } = {},
 ): Promise<{ status: number; ok: boolean; body: string }> {
   return new Promise((resolve, reject) => {
-    let u: URL;
-    try {
-      u = new URL(urlStr);
-    } catch (err) {
-      reject(err);
-      return;
-    }
-    const isHttps = u.protocol === "https:";
-    const port = Number(u.port || (isHttps ? 443 : 80));
-    const host = u.hostname.replace(/^\[|\]$/g, "");
-    const bodyBuf = options.body ? Buffer.from(options.body, "utf8") : null;
-    const headers: Record<string, string> = {
-      host: u.host,
-      connection: "close",
-      ...(bodyBuf ? { "content-length": String(bodyBuf.length) } : {}),
-      ...(options.headers ?? {}),
-    };
-    const reqLines = [`${options.method ?? "GET"} ${u.pathname}${u.search} HTTP/1.1`];
-    for (const [k, v] of Object.entries(headers)) {
-      if (v !== undefined) reqLines.push(`${k}: ${v}`);
-    }
-    reqLines.push("", "");
-    const headBuf = Buffer.from(reqLines.join("\r\n"), "utf8");
-
-    let settled = false;
-    const finish = (err: Error | null, res?: { status: number; ok: boolean; body: string }) => {
-      if (settled) return;
-      settled = true;
-      if (err) reject(err);
-      else resolve(res!);
-    };
-
-    const onConnect = (sock: net.Socket) => {
-      sock.write(headBuf);
-      if (bodyBuf) sock.write(bodyBuf);
-    };
-    const sock = isHttps
-      ? tls.connect({ host, port, rejectUnauthorized: false }, () => onConnect(sock))
-      : net.connect({ host, port }, () => onConnect(sock));
-    sock.setTimeout(options.timeoutMs ?? 2000, () => {
-      sock.destroy(new Error("timeout"));
+    const u = new URL(url);
+    const tls = u.protocol === "https:";
+    if (!tls && u.protocol !== "http:") throw new Error("Unsupported Code Space URL protocol");
+    const hostname = u.hostname.replace(/^\[|\]$/g, "");
+    const loopback = hostname === "127.0.0.1" || hostname === "::1" || hostname === "localhost";
+    const body = options.body === undefined ? undefined : Buffer.from(options.body, "utf8");
+    // Use a direct connection (not fetch or a proxy), but let HTTP framing
+    // determine when the body is complete. Bun can keep its HTTPS socket
+    // open after sending a complete Content-Length response.
+    const request = (tls ? https : http).request({
+      hostname, port: u.port || (tls ? 443 : 80), path: u.pathname + u.search,
+      method: options.method ?? "GET", agent: false,
+      ...(tls && loopback ? { rejectUnauthorized: false } : {}),
+      headers: { connection: "close", ...(body ? { "content-length": body.length } : {}), ...options.headers },
+    }, (res) => {
+      const chunks: Buffer[] = [];
+      let bytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        bytes += chunk.length;
+        if (bytes > 8 * 1024 * 1024) request.destroy(new Error("Code Space response exceeds the local size limit"));
+        else chunks.push(chunk);
+      });
+      res.on("error", reject);
+      res.on("aborted", () => reject(new Error("Code Space response aborted")));
+      res.on("end", () => {
+        const status = res.statusCode ?? 0;
+        resolve({ status, ok: status >= 200 && status < 300, body: Buffer.concat(chunks).toString("utf8") });
+      });
     });
-    const chunks: Buffer[] = [];
-    sock.on("data", (c) => chunks.push(Buffer.from(c)));
-    sock.on("error", (err) => finish(err));
-    sock.on("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8");
-      const sep = raw.indexOf("\r\n\r\n");
-      const head = sep >= 0 ? raw.slice(0, sep) : raw;
-      let body = sep >= 0 ? raw.slice(sep + 4) : "";
-      if (/transfer-encoding:\s*chunked/i.test(head)) {
-        const decoded: string[] = [];
-        let idx = 0;
-        while (idx < body.length) {
-          const lineEnd = body.indexOf("\r\n", idx);
-          if (lineEnd < 0) break;
-          const len = Number.parseInt(body.slice(idx, lineEnd).trim(), 16);
-          if (!Number.isFinite(len) || len <= 0) break;
-          decoded.push(body.slice(lineEnd + 2, lineEnd + 2 + len));
-          idx = lineEnd + 2 + len + 2;
-        }
-        body = decoded.join("");
-      }
-      const statusMatch = head.match(/^HTTP\/1\.[01]\s+(\d+)/);
-      const status = statusMatch ? Number(statusMatch[1]) : 0;
-      finish(null, { status, ok: status >= 200 && status < 300, body });
-    });
+    request.on("error", reject);
+    request.setTimeout(options.timeoutMs ?? 2000, () => request.destroy(new Error("Code Space request timed out")));
+    request.end(body);
   });
 }
 
@@ -345,7 +306,7 @@ export async function invokeCodeSpaceAction<T = unknown>(
 ): Promise<T> {
   ensureLoopbackNoProxy();
   const url = formatLocalActionUrl(cfg);
-  const res = await rawLoopbackHttpRequest(url, {
+  const res = await directHttpRequest(url, {
     method: "POST",
     headers: {
       "content-type": "application/json",
@@ -358,7 +319,9 @@ export async function invokeCodeSpaceAction<T = unknown>(
     }),
     timeoutMs: 15_000,
   });
-  const body = JSON.parse(res.body) as { data?: T; error?: unknown };
+  let body: { data?: T; error?: unknown };
+  try { body = JSON.parse(res.body); }
+  catch { throw new Error(`Action ${action} returned an invalid response (HTTP ${res.status})`); }
   if (!res.ok || body.error) {
     throw new Error(typeof body.error === "string" ? body.error : `Action ${action} failed (${res.status})`);
   }
@@ -703,31 +666,6 @@ function runSpawnAsync(
   });
 }
 
-export function resolveMuseBin(env: NodeJS.ProcessEnv = process.env): string | null {
-  if (env.MUSE_CODE_SPACE_MUSE_BIN?.trim()) {
-    return env.MUSE_CODE_SPACE_MUSE_BIN.trim();
-  }
-  const museInPath = findExecutableInPath("muse", env);
-  if (!museInPath) return null;
-  const resolved = (() => {
-    try {
-      return fs.realpathSync(museInPath);
-    } catch {
-      return museInPath;
-    }
-  })();
-  // When `muse` in $PATH is a launcher wrapper alongside `muse.real`, prefer
-  // `muse.real` so nested OS sandboxes (sandbox-exec / bwrap) are not invoked
-  // inside an already-sandboxed Pi session.
-  const realCandidate = `${resolved}.real`;
-  try {
-    fs.accessSync(realCandidate, fs.constants.X_OK);
-    return realCandidate;
-  } catch {
-    return resolved;
-  }
-}
-
 function buildCleanServiceEnv(
   baseEnv: NodeJS.ProcessEnv,
   customEnv: Record<string, string>,
@@ -1024,7 +962,7 @@ async function ensureRepoDependencies(
 async function isHttpReachable(url: string, headers?: Record<string, string>): Promise<boolean> {
   ensureLoopbackNoProxy();
   try {
-    const res = await rawLoopbackHttpRequest(url, {
+    const res = await directHttpRequest(url, {
       headers,
       timeoutMs: 1200,
     });
@@ -1065,8 +1003,11 @@ function killPidFile(stateDir: string, name: string): void {
 }
 
 export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
+  if (process.env.CODE_SPACE_COMPANION === "1") return;
   const cfg = resolveExtensionConfig();
   const cursorFile = path.join(cfg.stateDir, "inbox-cursor.json");
+  const inboxOwnerFile = path.join(cfg.stateDir, "inbox-owner");
+  const inboxOwner = crypto.randomUUID();
   let spawnedPilot: ChildProcess | null = null;
   let spawnedWeb: ChildProcess | null = null;
   let pollTimer: ReturnType<typeof setInterval> | null = null;
@@ -1093,21 +1034,14 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
         fs.mkdirSync(pilotStateDir, { recursive: true, mode: 0o700 });
         const logPath = path.join(cfg.stateDir, "pilot.log");
         const logFd = fs.openSync(logPath, "w");
-        const sdkDir = path.join(pilotDir, "node_modules", "@muse-code", "sdk");
-        if (!fs.existsSync(sdkDir)) {
-          await runBunInstall(pilotDir, bunRuntime, customEnv, logFd);
-        }
         const pilotRuntime = resolvePilotJsRuntime(bunRuntime, process.env);
-        const museBin = resolveMuseBin(process.env);
         try {
           spawnedPilot = spawn(pilotRuntime.command, [pilotScript], {
             cwd: cfg.repoRoot,
             env: buildCleanServiceEnv(process.env, customEnv, {
               ...pilotRuntime.env,
               MUSE_CODE_SPACE_PILOT_PORT: String(cfg.pilotPort),
-              MUSE_CODE_SPACE_RELAY_URL: customEnv.MUSE_CODE_SPACE_RELAY_URL ?? process.env.MUSE_CODE_SPACE_RELAY_URL ?? "none",
               MUSE_CODE_SPACE_PILOT_STATE_DIR: pilotStateDir,
-              ...(museBin ? { MUSE_CODE_SPACE_MUSE_BIN: museBin } : {}),
               ...(cfg.userName ? { MUSE_CODE_SPACE_USER_NAME: cfg.userName } : {}),
             }),
             stdio: ["ignore", logFd, logFd],
@@ -1142,8 +1076,8 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
     if (!webUp && shouldStart) {
       const serverScript = path.join(cfg.repoRoot, "dev", "server.ts");
       if (fs.existsSync(serverScript)) {
-        const webDir = path.join(cfg.stateDir, "web-build");
-        const dbPath = path.join(cfg.stateDir, "app.db");
+        const webDir = path.join(cfg.stateDir, "web-pi");
+        const dbPath = path.join(cfg.stateDir, "app-pi.db");
         fs.mkdirSync(webDir, { recursive: true, mode: 0o700 });
         const logPath = path.join(cfg.stateDir, "web.log");
         const logFd = fs.openSync(logPath, "w");
@@ -1159,6 +1093,7 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
                 MUSE_CODE_SPACE_DEV_PORT: String(cfg.webPort),
                 MUSE_CODE_SPACE_DEV_DIR: webDir,
                 MUSE_CODE_SPACE_DEV_DB: dbPath,
+                MUSE_CODE_SPACE_PILOT_STATE_DIR: path.join(cfg.stateDir, "pilot-state", "pi-v1"),
                 MUSE_CODE_SPACE_WEB_TOKEN: cfg.webToken,
                 ...(cfg.tlsCert ? { MUSE_CODE_SPACE_TLS_CERT: cfg.tlsCert } : {}),
                 ...(cfg.tlsKey ? { MUSE_CODE_SPACE_TLS_KEY: cfg.tlsKey } : {}),
@@ -1211,12 +1146,20 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
     }
   };
 
+  const ownsInbox = () => {
+    if (!pollTimer) return false;
+    try { return fs.readFileSync(inboxOwnerFile, "utf8") === inboxOwner; }
+    catch { return false; }
+  };
+
   const startPolling = () => {
-    if (!pollTimer) {
-      pollTimer = setInterval(() => {
-        void syncIdentityAndPollInbox();
-      }, 3000);
-    }
+    // Only a session that starts Code Space becomes its assistant. Other Pi
+    // sessions may inspect the services without draining the same inbox.
+    const tmp = `${inboxOwnerFile}.${inboxOwner}.tmp`;
+    fs.writeFileSync(tmp, inboxOwner, { mode: 0o600 });
+    fs.renameSync(tmp, inboxOwnerFile);
+    identitySynced = false;
+    pollTimer ??= setInterval(() => { void syncIdentityAndPollInbox(); }, 3000);
   };
 
   const requireRunningOrThrow = async (): Promise<void> => {
@@ -1229,11 +1172,11 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
   };
 
   const syncIdentityAndPollInbox = async () => {
-    if (polling) return;
+    if (polling || !ownsInbox()) return;
     polling = true;
     try {
       const { pilotUp, webUp } = await checkServicesRunning();
-      if (!pilotUp || !webUp) return;
+      if (!pilotUp || !webUp || !ownsInbox()) return;
       if (!identitySynced) {
         try {
           const payload = buildIdentityPayloadFromConfig(cfg);
@@ -1258,6 +1201,7 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
         error: string | null;
       }>(cfg, "readMuseMessages", { since });
 
+      if (!ownsInbox()) return;
       if (inbox?.ok && typeof inbox.latest === "number" && inbox.latest < since) {
         saveInboxCursor(cursorFile, 0);
         inbox = await invokeCodeSpaceAction(cfg, "readMuseMessages", { since: 0 });
@@ -1265,15 +1209,16 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
 
       if (inbox?.ok && Array.isArray(inbox.messages) && inbox.messages.length > 0) {
         for (const msg of inbox.messages) {
-          saveInboxCursor(cursorFile, msg.seq);
+          if (!ownsInbox()) return;
           pi.sendMessage(
             {
               customType: "muse-code-space-inbox",
               content: formatInboxPrompt(msg),
               display: true,
             },
-            { triggerTurn: true },
+            { triggerTurn: true, deliverAs: "followUp" },
           );
+          saveInboxCursor(cursorFile, msg.seq);
         }
       }
 
@@ -1293,6 +1238,7 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
 
       const now = Date.now();
       for (const session of list?.sessions ?? []) {
+        if (!ownsInbox()) return;
         if (!session.archived && (session.status === "queued" || session.status === "running")) {
           try {
             await invokeCodeSpaceAction(cfg, "syncPilotEvents", { session_id: session.id });
@@ -1896,10 +1842,6 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
         ctx.ui.notify("Muse Code Space is stopped. Run `/code-space start` to launch the pilot and web UI.", "info");
         return;
       }
-      if (pilotUp && webUp) {
-        startPolling();
-        void syncIdentityAndPollInbox();
-      }
       const notice = formatStartupNotice({
         pilotUp,
         webUp,
@@ -1916,16 +1858,7 @@ export default function museCodeSpaceExtension(pi: PiExtensionAPI) {
   // ---- Lifecycle Hooks ----
 
   pi.on("session_start", async (_event, ctx) => {
-    if (!cfg.autoStart) {
-      // Attach quietly if services are already running on this host; otherwise
-      // stay completely idle until the user runs `/code-space start`.
-      const { pilotUp, webUp } = await checkServicesRunning();
-      if (pilotUp && webUp) {
-        startPolling();
-        void syncIdentityAndPollInbox();
-      }
-      return;
-    }
+    if (!cfg.autoStart) return;
     const { pilotUp, webUp } = await ensureServicesRunning(true);
     if (pilotUp && webUp) {
       startPolling();

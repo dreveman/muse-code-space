@@ -48,19 +48,10 @@ export function computeCompanionStats(modelId: string, effort: string): Companio
   };
 }
 
-export const MUSE_MODEL_BILLING_URL = "https://dev.meta.ai/billing";
-export const PAID_COMPANION_MODELS: Readonly<Record<string, string>> = {
-  "muse-wonder-1.0": "Muse Wonder 1.0",
-  "muse-wonder-full-1.0": "Muse Wonder Full 1.0",
-};
-
-export function modelUpgradeMessage(modelId: string): string {
-  return `${PAID_COMPANION_MODELS[modelId] ?? modelId} requires an upgrade. Manage your access at ${MUSE_MODEL_BILLING_URL}`;
-}
+export const PI_DEFAULT_MODEL = "pi-default";
 
 export type CompanionModelAccess =
   | { status: "ready"; modelId: string }
-  | { status: "upgrade-required" }
   | { status: "unavailable" };
 
 export function companionModelAccess(
@@ -68,15 +59,12 @@ export function companionModelAccess(
   models: readonly { id: string }[] | undefined,
 ): CompanionModelAccess {
   const preferred = companion.model.preferredId;
-  const available = models?.find((model) => model.id === preferred);
-  if (available) return { status: "ready", modelId: available.id };
-  if (companion.model.ifUnavailable === "upgrade-required") {
-    return models === undefined ? { status: "unavailable" } : { status: "upgrade-required" };
+  if (preferred === PI_DEFAULT_MODEL) {
+    return models?.length === 0 ? { status: "unavailable" } : { status: "ready", modelId: preferred };
   }
-  if (companion.model.ifUnavailable === "use-catalog-default") {
-    return { status: "ready", modelId: models?.[0]?.id ?? preferred };
-  }
-  return { status: "unavailable" };
+  return !models || models.some((model) => model.id === preferred)
+    ? { status: "ready", modelId: preferred }
+    : { status: "unavailable" };
 }
 
 export function orderCompanionsByAccess<T extends CompanionModel>(

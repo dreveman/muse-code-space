@@ -1,56 +1,18 @@
-// Muse Code pilot daemon.
-// Long-lived Node service that owns one `muse serve` host (pinned 1.3.0 binary
-// matching @muse-code/sdk 1.3.0) and exposes a localhost HTTP API for the
-// Muse Code Space worker. The worker remains the only app-DB writer: it calls
-// this API and streams session events back into the app.
-//
-// Disable the tbh-reminders plugin's reminders at the process level so the
-// spawned `muse serve` backend inherits them: the skill-reminder spawns a
-// reminderChild at turn end that wedges inProgress for 20min-9h with the
-// backend idle (2026-10-01 root cause). Set before any spawn.
-for (const v of ["SKILL_REMINDER", "SCOPE_REMINDER", "GOAL_REMINDER", "VERIFY_REMINDER"]) {
-  process.env[`MUSE_EXPERIMENTAL_${v}`] = "0";
-}
-// Agent-to-agent peer messaging between sessions (muse 1.4: list_peer_sessions
-// / session-message, addressed by agent name) is experimental and off unless
-// both gates are set. On by default for the pilot's muse serve; set either
-// to "0" in the pilot's environment to turn it off.
-for (const v of ["LOCAL_SESSION_MESSAGING", "EXTERNAL_AGENT_INGRESS"]) {
-  process.env[`MUSE_EXPERIMENTAL_${v}`] ??= "1";
-}
-//
-// API:
-//   GET  /health                      -> { ok, sessions }
-//   GET  /models                      -> live MSP model/list catalog
-//   GET  /repos                        -> { enabled, repos: [{ slug, name, owner, private, ... }] } (GitHub repos the broker can see)
-//   GET  /repos/search?q=...           -> { enabled, repos: [...] } (GitHub search/exact lookup beyond that list)
-//   POST /sessions                     { title?, name?, prompt?, modelId?, reasoningEffort?, workspaceName?, workspaceRoot?, repo? } -> { sessionId, turnId, modelId, name }
-
-//                                      (modelId omitted -> the serve host catalog's default model)
-//   POST /sessions/:id/turns          { text, ifBusy?, reasoningEffort?, modelId? } -> { turnId, admitMs, modelSwitched, modelId } (fast; ms)
-//   POST /sessions/:id/turns/interrupt -> { ok, turnId? } (priority lane; the turn ends on turn/completed with terminal cancelled)
-//   POST /sessions/:id/recover        recreate an unknown backend session from its transcript, same id -> { sessionId, recovered }
-//   GET  /sessions/:id/poll?since=N   JSON poll for the worker -> { events: [{seq, type, ...}], latestSeq }
-//   GET  /sessions/:id/events         SSE stream of { type, ... } events
-//   GET  /sessions                    -> [{ sessionId, backendSessionId, title, name, modelId }]
-//   POST /sessions/:id/rename {name}   rename the agent in Muse (session/rename) -> { name }
-//   DELETE /sessions/:id              permanently forget a session + its transcript -> { ok, sessionId, existed }
-//
-// Session registry persists at state/sessions.json; sessions are resumed on boot.
-// Event logs persist as state/events-<sessionId>.jsonl so a pilot crash loses
-// nothing the worker hasn't polled yet; sequence numbers continue across restarts.
-
-import { MuseClient, spawnMspConnection, readSessionDurability } from "@muse-code/sdk";
+// Code Space pilot: Pi RPC behind the existing localhost HTTP API.
+import { PiRpc, piModelId } from "./pi-rpc.mjs";
+import { PiSession } from "./pi-session.mjs";
+import { createRichInputs } from "./rich-inputs.mjs";
+import { readVmModelPolicy, readyVmProviders, verifyVmCredential, vmPiArgs, vmProviderForModel } from "./pi-vm-policy.mjs";
 import { createServer } from "node:http";
 import { get as httpsGet, request as httpsRequest } from "node:https";
 import { execFile, spawn } from "node:child_process";
-import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, unlinkSync, readdirSync, rmSync, lstatSync } from "node:fs";
-import { createHash, randomFillSync } from "node:crypto";
+import { readFileSync, writeFileSync, mkdirSync, existsSync, appendFileSync, unlinkSync, readdirSync, rmSync, renameSync, rmdirSync } from "node:fs";
+import { createHash, randomFillSync, randomUUID } from "node:crypto";
 import { dirname, join, relative, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { createTerminalManager, handleTerminalRoute, terminalErrorStatus } from "./terminals.mjs";
 import { listWorkspaceDirectory, readWorkspaceFile, readWorkspaceImage } from "./files.mjs";
-import { attachSessionMcp, handleMcpRequest, requireSessionMcp } from "./mcp.mjs";
+import { handleMcpRequest } from "./mcp.mjs";
 import { createGitHubToolset } from "./githubTools.mjs";
 import { runGithubAppSetup } from "./githubAppSetup.mjs";
 import { createSpotifyClient } from "./spotify.mjs";
@@ -75,26 +37,19 @@ import {
 
 const HOME = process.env.HOME;
 const PORT = Number(process.env.MUSE_CODE_SPACE_PILOT_PORT ?? 18791);
-// The host must grant sessionMcp; a legacy pinned CLI cannot run Code Space.
-const MUSE_BIN = process.env.MUSE_CODE_SPACE_MUSE_BIN ?? "muse";
-// Overridable so a second pilot (e.g. dev/restart-test.ts) can run beside
-// the real one without sharing its registry, transcripts or workspaces.
-const STATE_DIR = process.env.MUSE_CODE_SPACE_PILOT_STATE_DIR ?? `${HOME}/workspace/muse-code-space-pilot/state`;
-const REGISTRY_PATH = `${STATE_DIR}/sessions.json`;
-const ALIASES_PATH = `${STATE_DIR}/aliases.json`;
-const WORKSPACES = process.env.MUSE_CODE_SPACE_WORKSPACES ?? `${HOME}/workspace/code`;
+const PI_BIN = process.env.MUSE_CODE_SPACE_PI_BIN || "pi";
+const STATE_BASE = resolve(process.env.MUSE_CODE_SPACE_PILOT_STATE_DIR ?? HOME + "/workspace/muse-code-space-pilot/state");
+const STATE_DIR = join(STATE_BASE, "pi-v1"); // never reopen or replay Muse state
+const REGISTRY_PATH = join(STATE_DIR, "sessions.json");
+const VM_MODE = process.argv.includes("--vm") || process.env.MUSE_CODE_SPACE_VM_MODE === "1";
+const VM_POLICY_PATH = process.env.MUSE_CODE_SPACE_VM_MODEL_POLICY ?? join(dirname(STATE_BASE), "pi-model-policy.json");
+const VM_MODEL_ERROR = "No eligible Pi model is available for this companion. Configure an approved VM provider and connect its Secure Vault credential.";
+const readVmPolicy = () => readVmModelPolicy(VM_POLICY_PATH, join(dirname(STATE_BASE), "pi-vm-agent"));
+const WORKSPACES = process.env.MUSE_CODE_SPACE_WORKSPACES ?? HOME + "/workspace/code";
 const MAX_BUFFERED = 500;
-// The credential relay `muse serve` needs for model calls. The pilot waits
-// for it at boot and refuses to admit turns while it is unreachable, so a
-// missing relay surfaces as an explicit error instead of a hung turn.
-// MUSE_CODE_SPACE_RELAY_URL=none (or off/disabled) turns every relay check off, for
-// hosts where `muse` reaches the model API itself (e.g. a Mac on AI Gateway).
-// The VM must keep the relay: there it is the only route to the model API.
-const RELAY_SETTING = (process.env.MUSE_CODE_SPACE_RELAY_URL ?? "http://127.0.0.1:18790").trim();
-const RELAY_ENABLED = !/^(none|off|disabled)$/i.test(RELAY_SETTING);
-const RELAY_URL = RELAY_ENABLED ? RELAY_SETTING.replace(/\/+$/, "") : null;
+const COMPANION_EXTENSION = fileURLToPath(new URL("./pi-companion.ts", import.meta.url));
 
-mkdirSync(STATE_DIR, { recursive: true });
+mkdirSync(STATE_DIR, { recursive: true, mode: 0o700 });
 mkdirSync(WORKSPACES, { recursive: true });
 
 // ---- egress proxy fallback ----
@@ -136,7 +91,7 @@ function withProxyFallback(env, fileTexts) {
 }
 
 function applyProxyFallback(target = process.env) {
-  const paths = [join(dirname(STATE_DIR), "proxy.env"), "/etc/environment"];
+  const paths = [join(dirname(STATE_BASE), "proxy.env"), "/etc/environment"];
   const texts = [];
   for (const p of paths) {
     try { texts.push(readFileSync(p, "utf8")); } catch { /* no proxy file on this host */ }
@@ -154,106 +109,22 @@ const log = (m, ...a) => console.log(new Date().toISOString(), "[pilot]", m, ...
 const safeJson = (v) =>
   JSON.stringify(v, (_k, x) => (typeof x === "bigint" ? Number(x) : x));
 
-const EFFORTS = {
-  none: "none", minimal: "minimal", low: "low", medium: "medium",
-  high: "high", xhigh: "xhigh", max: "max", ultra: "ultra",
-};
-const normEffort = (e) =>
-  e == null ? undefined : (EFFORTS[String(e).toLowerCase()] ?? "high");
-
-// ---- wire debug log ----
-// Ring buffer of pilot<->backend JSON-RPC traffic. ALWAYS captured (2026-10-01:
-// overhead is negligible — 500 short summaries — and retroactive visibility is
-// essential when a turn wedges with debug off). The UI toggle only controls
-// whether the log panel is shown, not whether traffic is recorded.
-const WIRE_LOG_MAX = 500;
 const wireLog = [];
 function wire(entry) {
   wireLog.push({ at: new Date().toISOString(), ...entry });
-  if (wireLog.length > WIRE_LOG_MAX) wireLog.splice(0, wireLog.length - WIRE_LOG_MAX);
+  if (wireLog.length > 500) wireLog.shift();
 }
-function wireSummary(params) {
-  try {
-    const s = JSON.stringify(params ?? null);
-    return s.length > 300 ? s.slice(0, 300) + "…" : s;
-  } catch { return "?"; }
-}
-
-// ---- state ----
-let client = null;
-// HTTP must listen before resuming sessions so their required MCP servers
-// can connect. Report unhealthy (and refuse normal traffic) until ready.
-let bootReady = true; // tests import the module without calling boot()
-let connection = null; // raw SDK Connection for verbs the facade doesn't surface (session/setModel)
-
-// Model to use when a caller doesn't pick one. Catalog IDs can differ across
-// hosts, so ask the serve host for its default instead of hard-coding an id.
-const LAST_RESORT_MODEL_ID = "muse-spark-1.3";
-const DEFAULT_MODEL_TTL_MS = 5 * 60 * 1000;
-let defaultModelCache = null; // { id, at }
-function pickDefaultModelId(catalog) {
-  const models = Array.isArray(catalog?.models) ? catalog.models.filter((m) => typeof m?.modelId === "string" && m.modelId) : [];
-  return (models.find((m) => m.isDefault) ?? models[0])?.modelId ?? null;
-}
-async function defaultModelId(request = (method, params) => connection.request(method, params)) {
-  if (defaultModelCache && Date.now() - defaultModelCache.at < DEFAULT_MODEL_TTL_MS) return defaultModelCache.id;
-  try {
-    const id = pickDefaultModelId(await request("model/list", {}));
-    if (id) {
-      defaultModelCache = { id, at: Date.now() };
-      return id;
-    }
-  } catch (e) {
-    log("model/list for the default model failed:", String(e?.message ?? e).slice(0, 200));
-  }
-  return LAST_RESORT_MODEL_ID;
-}
-let serveHandshake = null; // MspHandshake for the live serve host; used to force-kill on stall
+let bootReady = false;
 let shuttingDown = false;
-const sessions = new Map(); // backend sessionId -> { session, meta, logId }
-// Serialize concurrent starts of the same app session. The registry also
-// stores appSessionId so a retry after a lost response or pilot restart
-// reuses the same backend session instead of repeating the first prompt.
+const sessions = new Map();
 const sessionCreates = new Map();
-// logId is the stable app-visible id: the registry key under which the session
-// was first created. After a backend restart the live backend session id
-// differs, and endpoints resolve the original id through `aliases`, so the UI
-// keeps showing one continuous session.
-const aliases = new Map(); // original sessionId -> live backend sessionId
-const pendingSeeds = new Map(); // logId -> recovery context, prepended to the next turn
-const subscribers = new Map(); // sessionId -> Set<res>
-const eventLog = new Map(); // sessionId -> Array<event>
-let eventSeq = 0; // global monotonically increasing event sequence
-// Registry ids whose backend session could not be resumed or recreated.
-// Reported in /health so the watchdog treats them as unhealthy; cleared as
-// soon as the session recovers.
-const unrecovered = new Set(); // stable logId -> present while unrecovered
-
-function loadAliases() {
-  try {
-    const obj = JSON.parse(readFileSync(ALIASES_PATH, "utf8"));
-    for (const [k, v] of Object.entries(obj)) {
-      if (typeof v === "string" && v) aliases.set(k, v);
-    }
-  } catch { /* no aliases yet */ }
-}
-function saveAliases() {
-  writeFileSync(ALIASES_PATH, JSON.stringify(Object.fromEntries(aliases), null, 2));
-}
-function resolveEntry(id) {
-  // Direct hit (sessions created since boot, or never restarted), else alias,
-  // else scan by stable logId (covers the instant between wireSession and
-  // the alias write during recovery).
-  const direct = sessions.get(id);
-  if (direct) return direct;
-  const backendId = aliases.get(id);
-  if (backendId) {
-    const aliased = sessions.get(backendId);
-    if (aliased) return aliased;
-  }
-  for (const entry of sessions.values()) if (entry.logId === id) return entry;
-  return undefined;
-}
+const recovering = new Map();
+const subscribers = new Map();
+const eventLog = new Map();
+let eventSeq = 0;
+const pendingSeeds = new Map(); // persona handoff only
+const unrecovered = new Set();
+const resolveEntry = (id) => sessions.get(id);
 
 function loadRegistry() {
   try {
@@ -263,15 +134,14 @@ function loadRegistry() {
   }
 }
 function saveRegistry() {
-  // Keyed by stable logId so the registry (and the app DB rows pointing at
-  // it) survives backend restarts; the live backend id rides in aliases.json
-  // plus meta.backendSessionId for debuggability.
-  // Keep registered sessions that have not been recovered into memory yet.
-  // Rewriting from sessions alone silently dropped them when another agent
-  // was created during a partial backend restart.
   const obj = loadRegistry();
-  for (const { meta, logId } of sessions.values()) obj[logId] = meta;
-  writeFileSync(REGISTRY_PATH, JSON.stringify(obj, null, 2));
+  for (const { meta, logId, ready } of sessions.values()) if (ready) obj[logId] = meta;
+  writeRegistry(obj);
+}
+function writeRegistry(registry) {
+  const temp = REGISTRY_PATH + ".tmp";
+  writeFileSync(temp, JSON.stringify(registry, null, 2), { mode: 0o600 });
+  renameSync(temp, REGISTRY_PATH);
 }
 const eventPath = (id) => `${STATE_DIR}/events-${id}.jsonl`;
 const appendCounts = new Map(); // sessionId -> appends since last compaction
@@ -312,31 +182,10 @@ function broadcast(sessionId, event) {
   }
   const subs = subscribers.get(sessionId);
   if (!subs) return;
-  const line = `data: ${safeJson(event)}\n\n`;
+  const line = `data: ${safeJson(row)}\n\n`;
   for (const res of subs) {
     try { res.write(line); } catch { /* drop on flush */ }
   }
-}
-
-// ---- serve host lifecycle ----
-// The handshake is wired manually (instead of MuseClient.spawn) so the pilot
-// keeps a reference to the SDK Connection. The facade doesn't surface
-// session/setModel, but Connection.command() is the SDK's own framed transport
-// (single commandId minter shared with the client), so model switches go
-// through it rather than hand-rolled JSON-RPC.
-// Folders agents may write to. On a Mac, `muse` is Meta's launcher, which
-// runs the CLI in a macOS sandbox whose writable roots don't include agent
-// workspaces under ~/workspace (writes there fail with EPERM, "Operation not
-// permitted"). The launcher takes extra roots from
-// META_3PAI_ADDITIONAL_WRITABLE_DIRS (newline-separated, granted exactly);
-// a plain CLI binary (the VM's) ignores the variable. Default: ~/workspace,
-// where the app puts every agent workspace. MUSE_CODE_SPACE_WRITABLE_DIRS
-// (newline- or colon-separated) overrides.
-function writableDirs(source = process.env) {
-  const configured = source.MUSE_CODE_SPACE_WRITABLE_DIRS;
-  const dirs = configured ? configured.split(/[\n:]/).map((d) => d.trim()).filter(Boolean) : [`${HOME}/workspace`];
-  for (const dir of dirs) mkdirSync(dir, { recursive: true }); // the launcher requires existing dirs
-  return dirs;
 }
 
 // Global commit identity for sessions (gitIdentity.mjs): a JSON file in
@@ -345,9 +194,9 @@ function writableDirs(source = process.env) {
 // Without an identity file, a [user] section set by hand in the generated
 // gitconfig (e.g. `git config --global` in a session terminal) is kept.
 const GIT_IDENTITY_PATH = process.env.MUSE_CODE_SPACE_GIT_IDENTITY_PATH
-  ?? join(dirname(STATE_DIR), "git-identity.json");
+  ?? join(dirname(STATE_BASE), "git-identity.json");
 function syncGitIdentityToGitconfig() {
-  const runtime = dirname(STATE_DIR);
+  const runtime = dirname(STATE_BASE);
   const gitconfig = join(runtime, "gitconfig");
   if (!existsSync(gitconfig)) return;
   try {
@@ -360,7 +209,7 @@ function syncGitIdentityToGitconfig() {
 function effectiveGitIdentity() {
   const fromFile = readGitIdentityFile(GIT_IDENTITY_PATH);
   if (fromFile) return fromFile;
-  const gitconfig = join(dirname(STATE_DIR), "gitconfig");
+  const gitconfig = join(dirname(STATE_BASE), "gitconfig");
   try {
     if (existsSync(gitconfig)) {
       const parsed = readGitconfigIdentity(readFileSync(gitconfig, "utf8"));
@@ -380,7 +229,7 @@ function effectiveGitIdentity() {
 // loopback cert alongside the system roots. Absent files (broker not
 // installed) mean no wiring — sessions behave exactly as before.
 function githubSessionEnv() {
-  const runtime = dirname(STATE_DIR);
+  const runtime = dirname(STATE_BASE);
   const gitconfig = join(runtime, "gitconfig");
   if (!existsSync(gitconfig)) return {};
   const env = { GIT_CONFIG_GLOBAL: gitconfig, GIT_TERMINAL_PROMPT: "0" };
@@ -396,685 +245,171 @@ function githubSessionEnv() {
   return env;
 }
 
-function museServeEnv(source = process.env) {
-  const extra = [
-    ...(source.META_3PAI_ADDITIONAL_WRITABLE_DIRS ?? "").split("\n").map((d) => d.trim()).filter(Boolean),
-    ...writableDirs(source),
-  ];
-  return {
-    ...source,
-    XDG_CONFIG_HOME: `${HOME}/.config/muse-code-space-pilot`,
-    MUSE_AUTH_PATH: `${HOME}/.config/muse-code-space-pilot/muse/auth.json`,
-    META_3PAI_ADDITIONAL_WRITABLE_DIRS: [...new Set(extra)].join("\n"),
-    ...githubSessionEnv(),
-  };
+function piEnv(extra = {}) {
+  const env = { ...process.env, ...githubSessionEnv(), CODE_SPACE_COMPANION: "1", ...extra };
+  // The extension can run this pilot using Pi's bundled Bun. Worker Pi
+  // processes must run the agent CLI, not inherit Bun's entry-point mode.
+  delete env.BUN_BE_BUN;
+  // These describe the *parent* Agentcloud RPC host/session. Companions
+  // use Code Space's own question bridge and Pi session files instead.
+  if (env.META_PI_CALLER === "agentcloud") {
+    delete env.META_PI_CALLER;
+    delete env.AGENT_SESSION_ID;
+  }
+  delete env.META_PI_AGENTCLOUD_INTERACTION;
+  delete env.META_PI_AGENTCLOUD_SESSION_TOOLS;
+  delete env.META_PI_AGENTCLOUD_RESUME;
+  return env;
 }
 
-async function spawnHost() {
-  const authPath = `${HOME}/.config/muse-code-space-pilot/muse/auth.json`;
-  if (!RELAY_ENABLED && HOME) {
+let catalogCache, catalogRequest;
+async function catalog() {
+  if (catalogCache && Date.now() - catalogCache.at < (VM_MODE ? 5000 : 30_000)) return catalogCache.value;
+  if (catalogRequest) return catalogRequest;
+  catalogRequest = (async () => {
+    const policy = VM_MODE ? await readyVmProviders(readVmPolicy()) : null;
+    // A fresh or unprovisioned VM serves an authoritative empty catalog.
+    // Do not start Pi or try a provider to see what the network lets through.
+    if (policy && !policy.providers.size) return { models: [] };
+    const rpc = new PiRpc({ bin: PI_BIN, args: ["--mode", "rpc", "--no-session", "--no-approve",
+      ...(policy ? vmPiArgs(policy.agentDir) : [])], cwd: STATE_DIR, env: piEnv(), onWire: wire });
     try {
-      let validAuth = false;
-      if (existsSync(authPath)) {
-        const parsed = JSON.parse(readFileSync(authPath, "utf8"));
-        validAuth = Boolean(parsed && typeof parsed === "object" && typeof parsed.schema_version === "number");
-      }
-      if (!validAuth) {
-        mkdirSync(dirname(authPath), { recursive: true, mode: 0o700 });
-        writeFileSync(
-          authPath,
-          '{"schema_version": 1, "providers": {"meta": {"api_key": "relay-provided-sentinel"}}}\n',
-          { mode: 0o600 },
-        );
-      }
-    } catch { /* ignore on read-only test fs */ }
-  }
-  const env = museServeEnv();
-  const handshake = spawnMspConnection({
-    command: MUSE_BIN,
-    // --disable-sandbox: the CLI's bwrap tool sandbox cannot mount /proc in
-    // this container, so every bash tool call fails. Sessions already run
-    // with approvalMode allowAll (standing --yolo authorization), matching
-    // the old muse exec path which never sandboxed.
-    args: ["serve", "--disable-sandbox"],
-    env,
-    onStderr: (chunk) => log("serve stderr:", chunk.toString().trim().slice(0, 200)),
-  });
-  let spawned;
+      const timeout = policy ? 5000 : undefined;
+      const [{ model }, { models }] = await Promise.all([rpc.command("get_state", {}, timeout), rpc.command("get_available_models", {}, timeout)]);
+      const modelsForApp = (models ?? []).filter((m) => piModelId(m) && (!policy || vmProviderForModel(policy, m)))
+        .map((m) => ({ modelId: piModelId(m), provider: m.provider,
+          displayLabel: (m.name ?? m.id) + " (" + m.provider + ")", isDefault: piModelId(m) === piModelId(model) }));
+      modelsForApp.sort((a, b) => Number(b.isDefault) - Number(a.isDefault));
+      if (policy && modelsForApp.length) modelsForApp[0].isDefault = true;
+      const value = { models: modelsForApp };
+      catalogCache = { at: Date.now(), value };
+      return value;
+    } catch (error) {
+      // VM catalog failure is not permission to fall back to a cached or
+      // ambient model. Avoid logging provider stdout or credentials.
+      if (policy) { log("Managed Pi catalog was unavailable"); return { models: [] }; }
+      const diagnostic = rpc.diagnostics().trim().split("\n").at(-1);
+      throw new Error(error.message + (diagnostic ? " — " + diagnostic : ""));
+    } finally { await rpc.close(); }
+  })();
+  try { return await catalogRequest; } finally { catalogRequest = null; }
+}
+
+async function chooseVmModel(requested) {
+  const { models } = await catalog();
+  return (!requested || requested === "pi-default" ? models.find((m) => m.isDefault) : models.find((m) => m.modelId === requested))?.modelId ?? null;
+}
+
+async function authorizeVmModel(agentDir, model) {
+  const policy = readVmPolicy();
+  const provider = policy.agentDir === agentDir && vmProviderForModel(policy, model);
+  if (!provider || !(await verifyVmCredential(provider.credential))) throw new Error(VM_MODEL_ERROR);
+}
+
+const validSessionId = (id) => /^[a-zA-Z0-9_-]{1,100}$/.test(id);
+const piSessionDir = (id) => join(STATE_DIR, "sessions", id);
+const toolOutputPath = (id, itemId) => join(piSessionDir(id), "output", itemId);
+function saveOutput(id, refId, text, kind = "output") {
   try {
-    spawned = await handshake.initialize({
-      clientInfo: { name: "muse_pilot", version: "1.0.0" },
-      capabilities: { experimentalApi: true, requestedCapabilities: ["sessionMcp"] },
-    });
-  } catch (e) {
-    await handshake.close().catch(() => undefined);
-    throw e;
+    if (kind === "tool_patch" && Buffer.byteLength(text) > 2 * 1024 * 1024) return null;
+    const data = Buffer.from(text.slice(0, 2 * 1024 * 1024));
+    const path = toolOutputPath(id, refId);
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+    writeFileSync(path, data, { mode: 0o600 });
+    const mediaType = kind === "tool_patch" ? "application/json" : "text/plain";
+    return { id: refId, byteLen: data.length, availability: "available", mediaType, kind };
+  } catch (error) { log("could not persist Pi tool output:", error.code ?? "write failed"); return null; }
+}
+
+const richInputs = createRichInputs(broadcast);
+
+async function openSession(id, meta) {
+  const vm = VM_MODE ? readVmPolicy() : null;
+  if (vm) {
+    const modelId = await chooseVmModel(meta.modelId);
+    if (!modelId) throw new Error(VM_MODEL_ERROR);
+    meta.modelId = modelId;
   }
-  try {
-    requireSessionMcp(spawned.initializeResult);
-  } catch (error) {
-    await handshake.close().catch(() => undefined);
-    throw error;
-  }
-  serveHandshake = handshake; // retained so stall recovery can force-kill the host
-  connection = spawned.connection;
-  // The CLI runs a "goal-reminder" plugin agent at the end of turns, which
-  // holds turn.completed open for 30-60s after the visible answer is done
-  // (the UI spinner keeps spinning). These headless dashboard sessions have
-  // no CLI-local goals for it to check, so suppress it on turn/start via the
-  // CLI's own payload fields. The SDK facade (1.3.0) doesn't forward them, so
-  // interpose on the SDK's framed transport instead of hand-rolling JSON-RPC.
-  const wrappedConnection = new Proxy(connection, {
-    get(target, prop) {
-      // See every host notification too (MuseClient claims the connection's
-      // single handler): turns the HOST starts — workflow results, finished
-      // background tasks, cron — and item updates that land after their turn
-      // ended would otherwise never reach the app.
-      if (prop === "onNotification") {
-        return (handler) => target.onNotification((notification) => {
-          try {
-            onHostNotification(notification);
-          } catch (e) {
-            log("notification tap failed:", String(e?.message ?? e).slice(0, 200));
-          }
-          handler(notification);
-        });
+  const sessionDir = piSessionDir(id);
+  mkdirSync(sessionDir, { recursive: true, mode: 0o700 });
+  const token = randomUUID();
+  const session = new PiSession({
+    sessionId: id, bin: PI_BIN, cwd: meta.workspaceRoot,
+    args: ["--mode", "rpc", "--no-approve", "--session-dir", sessionDir, "--session-id", id,
+      ...(vm ? [...vmPiArgs(vm.agentDir, { companion: true }), "--model", meta.modelId] : []), "-e", COMPANION_EXTENSION],
+    ...(vm && { authorizeModel: (model) => authorizeVmModel(vm.agentDir, model) }),
+    env: piEnv({ CODE_SPACE_COMPANION_MCP_URL: "http://127.0.0.1:" + PORT + "/mcp/" + token }),
+    onWire: wire, publish: (event) => {
+      if (event.type === "turn_completed" || event.type === "turn_error") richInputs.finish(id, event.turnId);
+      if (!shuttingDown) broadcast(id, event);
+    },
+    saveOutput: (refId, output, kind) => saveOutput(id, refId, output, kind),
+    onModel: (modelId) => {
+      if (!modelId || meta.modelId === modelId) return;
+      meta.modelId = modelId;
+      saveRegistry();
+      broadcast(id, { type: "session_started", meta });
+    },
+    onExit: (error) => {
+      mcpTokens.delete(token);
+      if (sessions.get(id)?.session === session) {
+        sessions.delete(id);
+        if (!shuttingDown) log("Pi companion exited:", id, error.message);
       }
-      if (prop === "command") {
-        return async (method, params, ...rest) => {
-          // The SDK facade doesn't forward per-session MCP config. Boot
-          // already verified sessionMcp was granted; messaging is required
-          // for every session, not an optional best-effort feature.
-          const mcp = attachSessionMcp(method, params, `http://127.0.0.1:${PORT}`);
-          params = mcp.params;
-          const mcpToken = mcp.token;
-          if (method === "turn/start" && params && typeof params === "object") {
-            // turnId == commandId for our own submits: remember them so the
-            // tap never mistakes one of our turns for a host-started one.
-            if (typeof params.commandId === "string") followedTurns.add(params.commandId);
-            params = {
-              ...params,
-              suppress_generic_goal_reminders: true,
-              suppress_reminder_roster: true,
-            };
-          }
-          wire({ dir: "→", method, params: wireSummary(params) });
-          const t0 = Date.now();
-          try {
-            const result = await target.command(method, params, ...rest);
-            wire({ dir: "←", method, ms: Date.now() - t0, ok: true });
-            if (mcpToken) {
-              const sessionId = method === "session/resume" ? params.sessionId : (result?.session?.sessionId ?? result?.sessionId);
-              if (typeof sessionId === "string") mcpTokens.set(mcpToken, sessionId);
-            }
-            return result;
-          } catch (e) {
-            wire({ dir: "←", method, ms: Date.now() - t0, ok: false, error: String(e?.message ?? e).slice(0, 200) });
-            throw e;
-          }
-        };
-      }
-      const v = Reflect.get(target, prop, target);
-      return typeof v === "function" ? v.bind(target) : v;
     },
   });
-  const c = new MuseClient(wrappedConnection, {
-    durability: readSessionDurability(spawned.initializeResult),
-    host: spawned,
-  });
-  return c;
-}
-
-// After a pilot restart, a turn that was in-flight is invisible to the new
-// process: openTurns is empty, so no watchdog is armed and the stop button
-// has nothing to target. Check the events file: if the last event is a
-// stream item (not turn_completed/turn_error/etc.), arm a one-shot watchdog.
-// If no new items arrive within the idle budget, treat it as wedged and
-// run stall recovery. New turns started after the restart are tracked
-// normally via pumpTurn/openTurns and are unaffected.
-function watchResumedTurn(sessionId) {
-  let lastAt = 0;
-  let lastSeq = 0;
+  const entry = { session, meta, logId: id, token, ready: false };
+  sessions.set(id, entry); // Pi may discover MCP tools during startup
+  mcpTokens.set(token, id);
+  if (!eventLog.has(id)) eventLog.set(id, loadEventLog(id));
   try {
-    const path = eventPath(sessionId);
-    const lines = readFileSync(path, "utf8").split("\n");
-    for (const line of lines) {
-      if (!line.trim()) continue;
-      let ev;
-      try { ev = JSON.parse(line); } catch { continue; }
-      if (typeof ev.seq === "number" && ev.seq > lastSeq) {
-        lastSeq = ev.seq;
-        if (ev.type === "item") {
-          const t = Date.parse(ev.at ?? ev.ts ?? "");
-          if (Number.isFinite(t)) lastAt = t;
-        } else if (ev.type === "turn_completed" || ev.type === "turn_error" ||
-                   ev.type === "turn_cancelled" || ev.type === "host_restarted" ||
-                   ev.type === "session_recovered") {
-          // Turn already settled — nothing to watch.
-          return;
-        }
-      }
-    }
-  } catch {
-    return; // no events file — nothing to watch
+    const state = await session.rpc.command("get_state");
+    const current = piModelId(state?.model);
+    session.modelId = current;
+    const selected = meta.modelId && meta.modelId !== current ? await session.setModel(meta.modelId) : state?.model;
+    if (vm && meta.modelId === current) await authorizeVmModel(vm.agentDir, selected);
+    meta.modelId ||= current;
+    if (!meta.modelId) throw new Error("No model is configured. Configure a provider in Pi first.");
+    if (meta.name && state.sessionName !== meta.name) await session.rpc.command("set_session_name", { name: meta.name });
+    entry.ready = true;
+    saveRegistry();
+    return entry;
+  } catch (error) {
+    sessions.delete(id);
+    mcpTokens.delete(token);
+    await session.rpc.close();
+    throw error;
   }
-  if (!lastAt) return; // no items ever — nothing in flight
-  const idleBudget = turnIdleMs();
-  const elapsed = Date.now() - lastAt;
-  if (elapsed >= idleBudget) {
-    log("resumed turn already idle past budget, recovering:", sessionId);
-    broadcast(sessionId, { type: "turn_error", error: "Turn stalled across pilot restart with no output. The turn was released — send a new message to retry." });
-    broadcast(sessionId, { type: "backend_resetting", reason: "resumed turn stall" });
-    resetBackendOnStall(sessionId, null).catch((e) =>
-      log("resumed-turn recovery failed:", String(e).slice(0, 160))
-    );
-    return;
-  }
-  // Re-check when the budget expires; if items arrived meanwhile, the
-  // events file will show a newer item and we'll stand down.
-  setTimeout(() => {
-    let cur = 0;
-    try {
-      const lines = readFileSync(eventPath(sessionId), "utf8").split("\n");
-      for (const line of lines) {
-        if (!line.trim()) continue;
-        let ev;
-        try { ev = JSON.parse(line); } catch { continue; }
-        if (ev.type === "item") {
-          const t = Date.parse(ev.at ?? ev.ts ?? "");
-          if (Number.isFinite(t) && t > cur) cur = t;
-        } else if (ev.type === "turn_completed" || ev.type === "turn_error" ||
-                   ev.type === "turn_cancelled" || ev.type === "host_restarted") {
-          return; // settled meanwhile
-        }
-      }
-    } catch { return; }
-    if (cur > lastAt) return; // progress happened — turn is alive
-    // Also stand down if pumpTurn picked it up (a new turn started).
-    if (openTurns.size > 0) return;
-    log("resumed turn went idle with no progress, recovering:", sessionId);
-    broadcast(sessionId, { type: "turn_error", error: "Turn stalled with no output. The turn was released — send a new message to retry." });
-    broadcast(sessionId, { type: "backend_resetting", reason: "resumed turn stall" });
-    resetBackendOnStall(sessionId, null).catch((e) =>
-      log("resumed-turn recovery failed:", String(e).slice(0, 160))
-    );
-  }, idleBudget - elapsed).unref?.();
-}
-
-async function resumeAll() {
-  loadAliases();
-  const registry = loadRegistry();
-  unrecovered.clear();
-  for (const [id, meta] of Object.entries(registry)) {
-    // After a backend restart (VM replacement) the old backend session ids
-    // are unknown to the fresh `muse serve`. Try the aliased live id first,
-    // then the original id (covers registries written before aliasing).
-    const candidates = [];
-    if (aliases.get(id)) candidates.push(aliases.get(id));
-    candidates.push(id);
-    let resumed = false;
-    for (const sid of candidates) {
-      try {
-        const session = await client.resumeSession({ sessionId: sid });
-        wireSession(session, meta, id);
-        if (session.sessionId !== id) {
-          aliases.set(id, session.sessionId);
-          saveAliases();
-        }
-        log("resumed session", id, sid === id ? "" : `(backend ${sid})`);
-        resumed = true;
-        // If the events file shows an in-flight turn (last event is an item,
-        // not a turn_completed/turn_error), the pilot restart lost track of
-        // it. Arm a watchdog so it can't sit wedged forever with no one
-        // watching (2026-10-02: 6-hour silent turn survived a restart).
-        watchResumedTurn(id);
-        break;
-      } catch (e) {
-        log("resume failed for", sid, "-", String(e).slice(0, 160));
-      }
-    }
-    // The transcript file is the session: recreate the backend session from
-    // it automatically instead of requiring manual recovery. The original id
-    // stays valid via the alias, so the UI shows one continuous session.
-    if (!resumed) {
-      unrecovered.add(id);
-      const ok = await recoverSession(id, meta);
-      if (ok) unrecovered.delete(id);
-    }
-  }
-}
-
-// Compact recovery context built from the surviving transcript file. It is
-// prepended to the next user turn (not auto-run), so a restarted session
-// picks up where it left off without firing surprise turns on boot.
-function buildRecoverySeed(id) {
-  let originalPrompt = "";
-  const assistantTexts = [];
-  try {
-    for (const line of readFileSync(eventPath(id), "utf8").split("\n")) {
-      if (!line.trim()) continue;
-      let ev;
-      try { ev = JSON.parse(line); } catch { continue; }
-      const item = ev.item;
-      if (!item || item.status === "inProgress") continue;
-      if (item.kind === "userMessage" && !originalPrompt) {
-        originalPrompt = (item.text ?? item.fallbackText ?? "").trim().slice(0, 2000);
-      } else if (item.kind === "agentMessage" && (item.text ?? "").trim()) {
-        assistantTexts.push(item.text.trim());
-        while (assistantTexts.length > 3) assistantTexts.shift();
-      }
-    }
-  } catch {
-    return null; // no transcript file — recover the session, just without context
-  }
-  if (!originalPrompt && assistantTexts.length === 0) return null;
-  const parts = [
-    "[Recovered context — the backend restarted and this is a replacement backend session. Continue seamlessly; the workspace is intact.]",
-  ];
-  if (originalPrompt) parts.push(`Original task:\n${originalPrompt}`);
-  if (assistantTexts.length) {
-    parts.push(`Recent progress (most recent last):\n${assistantTexts.map((t) => t.slice(0, 1200)).join("\n---\n")}`);
-  }
-  return parts.join("\n\n").slice(0, 4000);
 }
 
 async function recoverSession(id, meta) {
-  try {
-    const wsDir = meta?.workspaceRoot ?? defaultWorkspacePath(meta?.appSessionId ?? id);
-    mkdirSync(wsDir, { recursive: true });
-    const session = await client.startSession({
-      workspaceRoot: wsDir,
-      modelId: meta?.modelId ?? (await defaultModelId()),
-      approvalMode: "allowAll",
-    });
-    const recoveredMeta = { ...(meta ?? {}), backendSessionId: session.sessionId };
-    wireSession(session, recoveredMeta, id);
-    aliases.set(id, session.sessionId);
-    saveAliases();
-    // The replacement backend session keeps the agent's name, so agents
-    // that message it by name still reach it.
-    if (recoveredMeta.name) void renameBackendSession(session.sessionId, recoveredMeta.name);
-    const seed = buildRecoverySeed(id);
-    const soulSeed = soulBlock(recoveredMeta.soul);
-    const briefingSeed = cleanSoul(recoveredMeta.projectBriefing);
-    const soulAndBriefing = [soulSeed, briefingSeed].filter(Boolean).join("\n\n") || null;
-    const combinedSeed = soulAndBriefing && seed ? `${soulAndBriefing}\n\n${seed}` : soulAndBriefing ?? seed;
-    if (combinedSeed) pendingSeeds.set(id, combinedSeed);
-    // Visible in the transcript as a small notice; the app-visible session
-    // id never changes, so this reads as one continuous conversation.
-    broadcast(id, {
-      type: "session_recovered",
-      text: "Backend restarted; this session was resumed from its transcript. Continuing where it left off.",
-    });
-    log("recovered session", id, "-> backend", session.sessionId);
-    return true;
-  } catch (e) {
-    const reason = String(e).slice(0, 300);
-    log("recovery failed for", id, "-", reason);
-    // A failed recovery must land in the transcript, never vanish into a
-    // log line: the worker polls this id's file-backed log even when the
-    // backend session is unknown, so the error reaches the UI.
-    try {
-      broadcast(id, { type: "recovery_failed", error: reason });
-    } catch { /* file errors must not mask the failure */ }
-    return false;
-  }
-}
-
-function wireSession(session, meta, logId = session.sessionId) {
-  sessions.set(session.sessionId, { session, meta, logId });
-  if (!eventLog.has(logId)) eventLog.set(logId, loadEventLog(logId));
-  session.onApproval(async (req) => {
-    // allowAll mode should never ask; defensively approve if it ever does.
-    wire({ dir: "←", method: "approval/request", params: wireSummary({ tool: req.toolName, choices: (req.availableChoices ?? []).length }) });
-    log("approval requested (auto-approving):", req.toolName);
-    const choices = req.availableChoices ?? [];
-    const pick =
-      choices.find((c) => /approv|allow|yes/i.test(c.choiceId ?? c.id ?? "")) ??
-      choices[0];
-    const result = { choiceId: pick?.choiceId ?? pick?.id };
-    wire({ dir: "→", method: "approval/response", params: wireSummary(result) });
-    return result;
-  });
-  saveRegistry();
-}
-
-// Open turns under pump: turnId -> { logId, turnId, startedAt, lastItemAt,
-// items, inProgress }. Feeds /health readiness (fix 3) and the idle watchdog
-// below (fix 1). Cleared on settle OR on idle release, whichever first.
-const openTurns = new Map();
-
-// Idle budget: a turn that produces no new stream items for this long is
-// wedged (observed 2026-10-01: a stuck skill-reminder child held turns open
-// 20min and 9h with the backend idle). Applies ONLY when no tool is actively
-// running — a tool call that takes a long time without streaming output is
-// legitimate work, not a wedge. Overrides for tests/slow runners.
-function turnIdleMs() {
-  const raw = Number(process.env.MUSE_CODE_SPACE_TURN_IDLE_TIMEOUT_MS ?? 5 * 60 * 1000);
-  return Number.isFinite(raw) && raw > 0 ? raw : 5 * 60 * 1000;
-}
-// Idle budget while a tool call is actively in progress: much longer, because
-// long-running tools (builds, tests, large edits) are normal. Only kills
-// truly wedged tools.
-function turnToolIdleMs() {
-  const raw = Number(process.env.MUSE_CODE_SPACE_TURN_TOOL_TIMEOUT_MS ?? 60 * 60 * 1000);
-  return Number.isFinite(raw) && raw > 0 ? raw : 60 * 60 * 1000;
-}
-// Admission grace: a queued turn may wait for its first item this long.
-function turnStartMs() {
-  const raw = Number(process.env.MUSE_CODE_SPACE_TURN_START_TIMEOUT_MS ?? 10 * 60 * 1000);
-  return Number.isFinite(raw) && raw > 0 ? raw : 10 * 60 * 1000;
-}
-
-// One-line descriptor for an in-progress stream item, used to name the
-// stuck child in the timeout error (e.g. "toolCall skill-reminder …").
-function describeStuckItem(item) {
-  if (!item || typeof item !== "object") return "unknown item";
-  const parts = [item.kind ?? "item"];
-  if (typeof item.tool === "string" && item.tool) parts.push(item.tool);
-  const text = item.text ?? item.fallbackText ?? "";
-  if (typeof text === "string" && text.trim()) {
-    parts.push(text.trim().replace(/\s+/g, " ").slice(0, 80));
-  }
-  return parts.join(" ").slice(0, 120);
-}
-
-const TURN_RELEASED = Symbol("turn-released");
-
-// Turns whose items reach the app through pumpTurn: ours (from turn/start,
-// recorded before the host can announce them) and host-started ones we
-// picked up. Anything else is "outside a followed turn".
-const followedTurns = new Set();
-// Item kinds that keep changing after their turn has ended (a workflow runs
-// its child agents in the background).
-const LONG_LIVED_ITEM_KINDS = new Set(["workflow", "subagent"]);
-
-function entryForBackendSession(backendSessionId) {
-  return backendSessionId ? sessions.get(backendSessionId) : undefined;
-}
-
-// Give a backend session its agent name (the app's name for it). Muse
-// normalizes and validates; returns the canonical name it settled, or null
-// (rejected / not connected). That name is how other agents address it.
-async function renameBackendSession(backendSessionId, name) {
-  if (!connection || !name) return null;
-  try {
-    const result = await connection.command("session/rename", { commandId: uuidv7(), sessionId: backendSessionId, name });
-    return typeof result?.name === "string" && result.name ? result.name : name;
-  } catch (e) {
-    log("session/rename failed:", backendSessionId, String(e?.message ?? e).slice(0, 200));
-    return null;
-  }
-}
-
-// The host's own notifications (see the tap in spawnHost).
-function onHostNotification(notification) {
-  const method = notification?.method;
-  const params = notification?.params ?? {};
-  if (method === "turn/started") {
-    const entry = entryForBackendSession(params.sessionId);
-    const turnId = params.turnId;
-    if (!entry || typeof turnId !== "string" || followedTurns.has(turnId)) return;
-    // A turn we didn't start: muse serve continued the session itself (a
-    // workflow or background task finished and its results were delivered,
-    // a cron fired, ...). Follow it exactly like one of ours. Deferred so the
-    // SDK folds turn/started (the handler below us) before we take the handle.
-    followedTurns.add(turnId);
-    queueMicrotask(() => {
-      log("following host-started turn", turnId, "in", entry.logId);
-      broadcast(entry.logId, { type: "host_turn_started", turnId });
-      void pumpTurn(entry.logId, entry.session.turn(turnId), { hostStarted: true });
-    });
-    return;
-  }
-  if (method === "session/nameChanged") {
-    // Muse's own name for the session changed (our rename, Muse's automatic
-    // name, a /name command): keep the registry and the app in step.
-    const entry = entryForBackendSession(params.sessionId);
-    if (!entry || typeof params.name !== "string" || !params.name || entry.meta.name === params.name) return;
-    entry.meta.name = params.name;
-    saveRegistry();
-    broadcast(entry.logId, { type: "name_changed", name: params.name });
-    return;
-  }
-  if (method === "item/started" || method === "item/updated" || method === "item/completed") {
-    const item = params.item;
-    const entry = entryForBackendSession(params.sessionId);
-    if (!entry || !item || !LONG_LIVED_ITEM_KINDS.has(item.kind)) return;
-    // Inside a followed turn pumpTurn already relays it.
-    if (item.turnId && followedTurns.has(item.turnId) && openTurns.has(item.turnId)) return;
-    broadcast(entry.logId, { type: "item", item });
-  }
-}
-
-// Force-reset the serve host after a stall. The pilot's turn release only
-// cleans up pilot-side state; a wedged backend keeps its agent loop blocked
-// inside the hung tool call, so the next turn/start goes into a black hole.
-// Escalation: try turn/interrupt first (graceful), then close the handshake
-// (EOF → SIGTERM → SIGKILL via the SDK). The death-watch loop in boot()
-// sees the exit and respawns + resumes automatically.
-async function resetBackendOnStall(sessionId, turnId) {
-  log("stall recovery: resetting backend for", sessionId, turnId);
-  // 1. Try graceful turn interrupt (5s budget).
-  try {
-    if (connection && turnId) {
-      await Promise.race([
-        connection.command("turn/interrupt", { sessionId, turnId }),
-        new Promise((_, rej) => setTimeout(() => rej(new Error("interrupt timeout")), 5000)),
-      ]);
-      log("stall recovery: turn/interrupt admitted");
-      // Give the backend a moment to settle; if the turn actually stops,
-      // pumpTurn will see turn/completed and we avoid the kill.
-      await new Promise((r) => setTimeout(r, 3000));
-      if (!openTurns.has(turnId)) {
-        log("stall recovery: backend recovered via interrupt, no kill needed");
-        return;
-      }
+  if (!validSessionId(id) || !meta?.workspaceRoot) return false;
+  if (recovering.has(id)) return recovering.get(id);
+  if (sessions.get(id)?.ready) return true;
+  const promise = (async () => {
+    try { await openSession(id, meta); unrecovered.delete(id); return true; }
+    catch (error) {
+      unrecovered.add(id);
+      log("could not reopen Pi session", id, String(error.message).slice(0, 200));
+      return false;
     }
-  } catch (e) {
-    log("stall recovery: interrupt failed:", String(e).slice(0, 120));
-  }
-  // 2. Force-kill the host. The death-watch loop respawns and resumeAll()
-  // re-establishes sessions from the transcript.
-  try {
-    if (serveHandshake) {
-      log("stall recovery: force-closing serve host");
-      await serveHandshake.close();
-      log("stall recovery: serve host closed");
-    } else {
-      log("stall recovery: no handshake reference, cannot kill host");
-    }
-  } catch (e) {
-    log("stall recovery: host close failed:", String(e).slice(0, 160));
-  }
+  })();
+  recovering.set(id, promise);
+  try { return await promise; } finally { recovering.delete(id); }
 }
 
-// A turn the user (or runtime) cancelled instead of letting it finish. The
-// SDK settles it as turn/completed with terminal "cancelled" (nested under
-// params on the facade outcome); older shapes may carry status "cancelled".
-function isCancelledOutcome(outcome) {
-  if (typeof outcome === "string") return /^cancelled$|^canceled$/i.test(outcome.trim());
-  if (!outcome || typeof outcome !== "object") return false;
-  for (const key of ["status", "terminal"]) {
-    const value = outcome[key];
-    if (typeof value === "string" && /^cancelled$|^canceled$/i.test(value.trim())) return true;
-  }
-  const params = outcome.params;
-  if (params && typeof params === "object") return isCancelledOutcome(params);
-  return false;
+async function getEntry(id) {
+  if (recovering.has(id)) await recovering.get(id);
+  const entry = resolveEntry(id);
+  if (entry?.ready) return entry;
+  const registry = loadRegistry();
+  if (!Object.hasOwn(registry, id) || !(await recoverSession(id, registry[id]))) return undefined;
+  return resolveEntry(id);
 }
 
-async function pumpTurn(sessionId, turn, { hostStarted = false } = {}) {
-  const state = {
-    hostStarted,
-    logId: sessionId,
-    turnId: turn?.turnId ?? null,
-    startedAt: Date.now(),
-    lastItemAt: Date.now(),
-    items: 0,
-    inProgress: [],
-  };
-  if (state.turnId) openTurns.set(state.turnId, state);
-  const idleMs = turnIdleMs();
-  const startMs = turnStartMs();
-  let timer = null;
-  let release = null;
-  const released = new Promise((resolve) => { release = resolve; });
-  const failIdle = () => {
-    // Timer context: never let a broadcast failure crash the daemon or
-    // leave the turn awaited forever — release unconditionally.
-    try {
-      // Brief startup grace: an admitted turn gets 30s to produce its first
-      // item before the idle budget applies. (The old 10-min "admission
-      // grace" let admitted-but-silent turns sit wedged; pumpTurn only runs
-      // after turn/start succeeds, so long grace here is wrong.)
-      if (state.items === 0 && Date.now() - state.startedAt < 30000) {
-        timer = setTimeout(failIdle, 30000 - (Date.now() - state.startedAt));
-        return;
-      }
-      // A tool actively in progress gets the long tool budget, not the
-      // short thinking budget: long-running tools without streaming output
-      // are legitimate work (2026-10-01: a 5-min kill murdered a healthy
-      // long tool call). Only re-arm with the tool timeout.
-      const toolMs = turnToolIdleMs();
-      if (state.inProgress.length > 0 && Date.now() - state.lastItemAt < toolMs) {
-        timer = setTimeout(failIdle, toolMs - (Date.now() - state.lastItemAt));
-        return;
-      }
-      if (state.turnId) openTurns.delete(state.turnId);
-      const hint = state.inProgress.length > 0 ? state.inProgress.join(" | ") : "no in-progress detail";
-      const mins = Math.max(1, Math.round((state.inProgress.length > 0 ? toolMs : idleMs) / 60000));
-      const error =
-        `Turn stalled: no output for ${mins} minute${mins === 1 ? "" : "s"} ` +
-        `(stuck: ${hint}). The turn was released — send a new message to retry.`;
-      broadcast(sessionId, { type: "turn_error", error: error.slice(0, 2000) });
-      log("turn idle timeout:", sessionId, state.turnId, "-", hint.slice(0, 160));
-      // The backend is wedged, not just the turn: reset it so the next
-      // prompt doesn't spin forever. Respawn + resume happen automatically.
-      broadcast(sessionId, { type: "backend_resetting", reason: "turn stall" });
-      resetBackendOnStall(sessionId, state.turnId).catch((e) =>
-        log("stall recovery failed:", String(e).slice(0, 160))
-      );
-    } catch (e) {
-      log("turn idle timeout failed:", sessionId, "-", String(e).slice(0, 160));
-    }
-    release(TURN_RELEASED);
-  };
-  const arm = () => {
-    clearTimeout(timer);
-    timer = setTimeout(failIdle, idleMs);
-  };
-  arm();
-  try {
-    const pump = (async () => {
-      for await (const item of turn.items()) {
-        state.lastItemAt = Date.now();
-        state.items += 1;
-        if (item?.status === "inProgress") {
-          state.inProgress.push(describeStuckItem(item));
-          while (state.inProgress.length > 3) state.inProgress.shift();
-        }
-        broadcast(sessionId, { type: "item", item });
-        arm();
-      }
-      return await turn.completed;
-    })();
-    const outcome = await Promise.race([pump, released]);
-    // Released: the wedge is already visible in the transcript; a late
-    // settle stays quiet so it can't revive a failed turn.
-    if (outcome === TURN_RELEASED) return;
-    broadcast(sessionId, {
-      type: "turn_completed",
-      outcome,
-      // A user-pressed stop lands here as terminal "cancelled": flag it so
-      // the worker files the turn as stopped, not failed or succeeded.
-      ...(isCancelledOutcome(outcome) ? { cancelled: true } : {}),
-    });
-  } catch (e) {
-    broadcast(sessionId, { type: "turn_error", error: String(e).slice(0, 500) });
-  } finally {
-    clearTimeout(timer);
-    cancelPendingRichInputsForSession(sessionId, "The turn ended before input was submitted.");
-    if (state.turnId) {
-      openTurns.delete(state.turnId);
-      // Late revisions of this turn's long-lived items (a workflow still
-      // running its children) now go through the notification tap.
-      followedTurns.delete(state.turnId);
-    }
-  }
-}
-
-// A dedicated local route checks listener readiness without forwarding a
-// health probe to the model API or filling the diagnostic ring.
-async function relayUp() {
-  if (!RELAY_ENABLED) return true;
-  const ctl = new AbortController();
-  const t = setTimeout(() => ctl.abort(), 2000);
-  try {
-    const response = await fetch(`${RELAY_URL}/__code_space/health`, { signal: ctl.signal });
-    return response.ok && (await response.json()).ok === true;
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(t);
-  }
-}
-
-// With the relay checks off, a muse config that still routes model calls
-// through the relay would make every turn fail on transport. Say so at boot.
-function relayDisabledConfigWarning(settingsPath = `${HOME}/.config/muse-code-space-pilot/muse/settings.json`) {
-  if (RELAY_ENABLED || !existsSync(settingsPath)) return null;
-  let baseUrl;
-  try {
-    baseUrl = JSON.parse(readFileSync(settingsPath, "utf8"))?.endpoint_transport?.base_url;
-  } catch {
-    return null;
-  }
-  if (typeof baseUrl !== "string" || !/^https?:\/\/(127\.0\.0\.1|localhost)(:|\/|$)/.test(baseUrl)) return null;
-  return `${settingsPath} still sends model calls to ${baseUrl} (the relay); remove endpoint_transport or turns will fail`;
-}
-
-// Belt and suspenders with the project relay unit's systemd ordering:
-// the watchdog's direct-start path bypasses systemd, so wait here too.
-async function waitForRelay() {
-  if (!RELAY_ENABLED) {
-    log("credential relay checks disabled (MUSE_CODE_SPACE_RELAY_URL=none)");
-    const warning = relayDisabledConfigWarning();
-    if (warning) log("WARNING:", warning);
-    return true;
-  }
-  for (let i = 0; i < 30; i++) {
-    if (await relayUp()) {
-      if (i > 0) log("relay became reachable after", i, "s");
-      return true;
-    }
-    if (i % 10 === 0) log("waiting for credential relay on", RELAY_URL);
-    await new Promise((r) => setTimeout(r, 1000));
-  }
-  log("WARNING: relay still unreachable after 30s — turns will fail fast until it returns");
-  return false;
-}
-
-function turnReadiness() {
-  // Turn progress, not just process liveness: a wedged turn (no stream
-  // items for the idle budget) flips healthy to false so the watchdog and
-  // the app can tell "alive" from "wedged".
-  const now = Date.now();
-  const idleMs = turnIdleMs();
-  let maxIdleMs = 0;
-  const stuck = [];
-  for (const [turnId, t] of openTurns) {
-    const idle = now - t.lastItemAt;
-    if (idle > maxIdleMs) maxIdleMs = idle;
-    // Match pumpTurn: tools in progress get the long budget, thinking gets the short one.
-    const budget = t.inProgress.length > 0 ? turnToolIdleMs() : idleMs;
-    if (idle > budget) stuck.push(turnId);
-  }
-  return {
-    open: openTurns.size,
-    maxIdleMs: openTurns.size > 0 ? maxIdleMs : null,
-    stuck,
-  };
+async function renameBackendSession(id, name) {
+  try { await resolveEntry(id).session.rpc.command("set_session_name", { name }); return name; }
+  catch { return null; }
 }
 
 // GitHub broker liveness (loopback TLS with the install-generated cert;
@@ -1112,7 +447,7 @@ const GITHUB_BROKER_CONFIG = process.env.MUSE_CODE_SPACE_GITHUB_BROKER_CONFIG ??
 // Spotify companion music (spotify.mjs): host-local config holding only the
 // client id + refresh token; install never creates or overwrites it.
 const SPOTIFY_CONFIG = process.env.MUSE_CODE_SPACE_SPOTIFY_CONFIG ?? `${HOME}/.config/muse-code-space-pilot/spotify.json`;
-const spotify = createSpotifyClient({ configFile: SPOTIFY_CONFIG, brokerCaFile: join(dirname(STATE_DIR), "github-broker-ca.pem") });
+const spotify = createSpotifyClient({ configFile: SPOTIFY_CONFIG, brokerCaFile: join(dirname(STATE_BASE), "github-broker-ca.pem") });
 const GITHUB_BROKER_MODE = (process.env.MUSE_CODE_SPACE_GITHUB_BROKER_URL ?? "").trim().toLowerCase();
 const GITHUB_DISCONNECTED = ["0", "false", "off", "disconnected", "disabled"].includes(GITHUB_BROKER_MODE);
 const GITHUB_SENTINEL = "broker-provided-sentinel";
@@ -1128,14 +463,14 @@ function checkGhCliReady() {
     });
   });
 }
-if (!GITHUB_DISCONNECTED && (GITHUB_BROKER_MODE === "none" || GITHUB_BROKER_MODE === "gh" || !RELAY_ENABLED)) {
+if (!GITHUB_DISCONNECTED && useDirectGhCli()) {
   void checkGhCliReady();
 }
 
 function useDirectGhCli() {
   if (GITHUB_DISCONNECTED) return false;
   if (GITHUB_BROKER_MODE === "none" || GITHUB_BROKER_MODE === "gh") return true;
-  return !RELAY_ENABLED && !existsSync(GITHUB_BROKER_CONFIG);
+  return !existsSync(GITHUB_BROKER_CONFIG);
 }
 
 function isGitHubEnabled() {
@@ -1182,7 +517,7 @@ function ghCliRequest(method, path, body) {
 
 function githubBrokerRequestOnce(method, path, body) {
   return new Promise((resolve, reject) => {
-    const certPath = join(dirname(STATE_DIR), "github-broker-cert.pem");
+    const certPath = join(dirname(STATE_BASE), "github-broker-cert.pem");
     const payload = body === undefined ? null : Buffer.from(JSON.stringify(body));
     const req = httpsRequest({
       host: "127.0.0.1", port: BROKER_PORT, path, method, timeout: 15000,
@@ -1376,21 +711,12 @@ async function githubGitContext(workspaceRoot) {
 // session's pr_monitor transcript row and delivers a turn so the agent
 // learns about it without polling itself.
 async function notifyPrMonitor(monitor, changes) {
-  const entry = resolveEntry(monitor.logId);
+  const entry = await getEntry(monitor.logId);
   if (!entry) return;
   const label = `${monitor.owner}/${monitor.repo}#${monitor.number}`;
-  let text = `[GitHub PR monitor] ${label}: ${changes.join("; ")}.${monitor.snapshot?.url ? ` ${monitor.snapshot.url}` : ""}`;
-  if (pendingSeeds.has(entry.logId)) {
-    text = `${pendingSeeds.get(entry.logId)}\n\n---\n\n${text}`;
-    pendingSeeds.delete(entry.logId);
-  }
-  try {
-    const turn = await entry.session.sendUserTurn({ input: [{ type: "text", text }], ifBusy: "queue" });
-    if (turn?.turnId) followedTurns.add(turn.turnId);
-    void pumpTurn(entry.logId, turn);
-  } catch (error) {
-    broadcast(entry.logId, { type: "turn_error", error: `PR monitor update could not be delivered: ${String(error?.message ?? error).slice(0, 200)}` });
-  }
+  const text = `[GitHub PR monitor] ${label}: ${changes.join("; ")}.${monitor.snapshot?.url ? ` ${monitor.snapshot.url}` : ""}`;
+  try { await entry.session.sendUserTurn({ input: [{ type: "text", text }], ifBusy: "queue" }); }
+  catch (error) { log("PR monitor update failed:", String(error.message).slice(0, 200)); }
 }
 
 const prMonitors = createPrMonitorRegistry({
@@ -1410,57 +736,12 @@ const githubToolset = createGitHubToolset({
 });
 
 function healthPayload() {
-  const relay = relayUpSyncCache;
-  const turns = turnReadiness();
-  return {
-    ok: bootReady && relay !== false && unrecovered.size === 0 && turns.stuck.length === 0,
-    booting: !bootReady,
-    sessions: sessions.size,
-    // Workspace paths are paths on this host; callers (the app's dev server)
-    // use this to build them for whichever machine the pilot runs on.
-    home: HOME,
-    terminals: terminals.size(),
-    relay: !RELAY_ENABLED ? "disabled" : relay === false ? "down" : relay === true ? "up" : "unknown",
-    // Informational only: GitHub is optional, so a down broker never flips ok.
+  const open = [...sessions.values()].filter((entry) => entry.session.busy).length;
+  return { ok: bootReady, booting: !bootReady, harness: "pi", sessions: sessions.size,
+    home: HOME, terminals: terminals.size(), relay: "disabled",
     github_broker: brokerUpSyncCache === false ? "down" : brokerUpSyncCache === true ? "up" : "unknown",
-    unrecovered: [...unrecovered],
-    turns,
-  };
+    unrecovered: [...unrecovered], turns: { open, stuck: [] } };
 }
-// Last relay probe result for the synchronous /health handler; refreshed by
-// the background prober. Starts unknown until the first probe completes.
-let relayUpSyncCache = null;
-const relayProber = setInterval(async () => {
-  if (!RELAY_ENABLED) return;
-  try { relayUpSyncCache = await relayUp(); } catch { relayUpSyncCache = false; }
-}, 15000);
-// Never hold the event loop open for the regression suite.
-if (typeof relayProber.unref === "function") relayProber.unref();
-
-// ---- user-input requests (agent questions for the user) ----
-// The serve host delivers `userInput/requested` into each session's fold;
-// without a transport to the dashboard the turn hangs forever (the session
-// just spins). This poller surfaces each pending prompt as a transcript
-// event the worker picks up, and the HTTP endpoints below carry the user's
-// answer back via `userInput/answer` (or `userInput/cancel`).
-// userInputId -> stable logId, for settled detection.
-const surfacedInputs = new Map();
-// userInputId -> { userInputId, logId, entry, title, questions, timer, resolve } for mcp__code_space__ask_rich_user_input.
-const pendingRichInputs = new Map();
-
-function cancelPendingRichInputsForSession(logId, reason = "Input request cancelled.") {
-  let cancelledAny = false;
-  for (const [userInputId, rich] of pendingRichInputs) {
-    if (!logId || rich.logId === logId) {
-      clearTimeout(rich.timer);
-      pendingRichInputs.delete(userInputId);
-      rich.resolve({ ok: false, error: reason });
-      cancelledAny = true;
-    }
-  }
-  if (cancelledAny) pollUserInputs();
-}
-
 // UUIDv7 for the SS3.1.1 idempotency handle the answer/cancel verbs require.
 function uuidv7() {
   const bytes = randomFillSync(new Uint8Array(16));
@@ -1477,137 +758,19 @@ function uuidv7() {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-const truncate = (value, max) =>
-  typeof value === "string" && value.length > max ? value.slice(0, max) : value;
-
-// Cap the surfaced payload: the full question set also flows through
-// GET /sessions/:id/user-inputs, so the persisted transcript event stays small.
-function summarizeUserInput(input) {
-  const questions = Array.isArray(input?.questions) ? input.questions.slice(0, 10) : [];
-  return {
-    userInputId: input?.userInputId,
-    turnId: input?.turnId ?? null,
-    autoResolutionMs: typeof input?.autoResolutionMs === "number" ? input.autoResolutionMs : null,
-    ...(typeof input?.title === "string" && input.title ? { title: truncate(input.title, 200) } : {}),
-    ...(input?.rich === true ? { rich: true } : {}),
-    questions: questions.map((q) => ({
-      id: q?.id,
-      header: truncate(q?.header, 120),
-      question: truncate(q?.question, 2000),
-      ...(typeof q?.kind === "string" ? { kind: q.kind } : {}),
-      ...(typeof q?.required === "boolean" ? { required: q.required } : {}),
-      ...(typeof q?.placeholder === "string" ? { placeholder: truncate(q.placeholder, 500) } : {}),
-      ...(q?.embed && typeof q.embed === "object" ? { embed: q.embed } : {}),
-      ...(q?.canvasPreset && typeof q.canvasPreset === "object" ? { canvasPreset: q.canvasPreset } : {}),
-      selection: q?.selection ?? { mode: "single" },
-      options: (Array.isArray(q?.options) ? q.options.slice(0, 10) : []).map((o) => ({
-        label: truncate(o?.label, 500),
-        description: truncate(o?.description, 1000),
-      })),
-    })),
-  };
-}
-
-function userInputAlreadyLogged(logId, userInputId) {
-  for (const ev of eventLog.get(logId) ?? []) {
-    if ((ev.type === "user_input_requested" || ev.type === "user_input_answered") && ev.userInputId === userInputId) {
-      return true;
-    }
-  }
-  return false;
-}
-
-function liveUserInputs(entry) {
-  const richForEntry = [...pendingRichInputs.values()].filter((r) => r.logId === entry.logId);
-  try {
-    const pending = entry.session.fold.pendingUserInputs();
-    return [...(Array.isArray(pending) ? pending : []), ...richForEntry];
-  } catch {
-    return [...richForEntry];
-  }
-}
-
-function pollUserInputs() {
-  try {
-    const seen = new Set();
-    for (const entry of sessions.values()) {
-      for (const input of liveUserInputs(entry)) {
-        const userInputId = input?.userInputId;
-        if (typeof userInputId !== "string" || !userInputId) continue;
-        seen.add(userInputId);
-        if (surfacedInputs.has(userInputId)) continue;
-        surfacedInputs.set(userInputId, entry.logId);
-        // Boot reconciliation: a restart re-surfaces a still-pending prompt
-        // without duplicating its transcript marker.
-        if (!userInputAlreadyLogged(entry.logId, userInputId)) {
-          broadcast(entry.logId, { type: "user_input_requested", ...summarizeUserInput(input) });
-          log("user input requested:", entry.logId, userInputId);
-        }
-      }
-    }
-    for (const [userInputId, logId] of surfacedInputs) {
-      if (!seen.has(userInputId)) {
-        surfacedInputs.delete(userInputId);
-        broadcast(logId, { type: "user_input_settled", userInputId });
-      }
-    }
-  } catch (e) {
-    log("user input poll failed:", String(e).slice(0, 160));
-  }
-}
-const userInputProber = setInterval(pollUserInputs, 3000);
-// Never hold the event loop open for the regression suite.
-if (typeof userInputProber.unref === "function") userInputProber.unref();
-
 async function boot() {
-  bootReady = false;
   syncGitIdentityToGitconfig();
-  relayUpSyncCache = await relayUp();
-  await waitForRelay();
-  client = await spawnHost();
-  log("serve host up, durability:", safeJson(client.durability));
-  // Required MCP endpoints must already be reachable before resumeAll:
-  // muse serve may connect to each session's server during session/resume.
   await new Promise((resolve, reject) => {
-    const fail = (error) => reject(error);
-    server.once("error", fail);
-    server.listen(PORT, "127.0.0.1", () => {
-      server.off("error", fail);
-      log(`listening on 127.0.0.1:${PORT}`);
-      resolve();
-    });
+    server.once("error", reject);
+    server.listen(PORT, "127.0.0.1", () => { server.off("error", reject); resolve(); });
   });
-  await resumeAll();
-  const resumedMonitors = prMonitors.boot();
-  if (resumedMonitors) log(`resumed ${resumedMonitors} PR monitor(s)`);
+  try { await catalog(); }
+  catch (error) { throw new Error("Could not start Pi (" + PI_BIN + "): " + error.message); }
+  // Restore event watermarks now, but only launch a companion on demand.
+  for (const id of Object.keys(loadRegistry()).filter(validSessionId)) eventLog.set(id, loadEventLog(id));
+  prMonitors.boot();
   bootReady = true;
-
-  // Watch for host death and respawn.
-  (async () => {
-    for (;;) {
-      const exit = await client.exit;
-      if (shuttingDown) break; // our own clean close, not a death — stay down
-      log("serve host exited:", safeJson(exit).slice(0, 200));
-      bootReady = false;
-      cancelPendingRichInputsForSession(null, "The pilot host restarted.");
-      mcpTokens.clear(); // only freshly resumed sessions may use MCP tokens
-      broadcastAll({ type: "host_restarted" });
-      await new Promise((r) => setTimeout(r, 2000));
-      try {
-        client = await spawnHost();
-        log("serve host respawned");
-        await resumeAll();
-        bootReady = true;
-      } catch (e) {
-        log("respawn failed:", String(e).slice(0, 200));
-      }
-    }
-  })();
-
-}
-
-function broadcastAll(event) {
-  for (const { logId } of sessions.values()) broadcast(logId, event);
+  log("Pi pilot listening on 127.0.0.1:" + PORT);
 }
 
 // ---- agent-to-agent messages ----
@@ -1705,10 +868,9 @@ let appActivationRequested = false;
 let appActivationProbe = { at: 0, ok: false };
 
 function agentDirectory() {
-  const busy = new Set([...openTurns.values()].map((t) => t.logId));
-  return [...sessions.values()]
-    .filter((entry) => entry.meta?.name)
-    .map((entry) => ({ name: entry.meta.name, sessionId: entry.logId, busy: busy.has(entry.logId), workspaceRoot: entry.meta.workspaceRoot ?? null }))
+  return Object.entries(loadRegistry())
+    .filter(([, meta]) => meta?.name)
+    .map(([id, meta]) => ({ name: meta.name, sessionId: id, busy: Boolean(resolveEntry(id)?.session.busy), workspaceRoot: meta.workspaceRoot ?? null }))
     .sort((a, b) => a.name.localeCompare(b.name));
 }
 
@@ -1716,11 +878,8 @@ function agentDirectory() {
 function findAgent(ref) {
   if (!ref) return undefined;
   const wanted = String(ref).trim().replace(/^@/, "").toLowerCase();
-  for (const entry of sessions.values()) {
-    if (entry.logId === ref || entry.session.sessionId === ref) return entry;
-    if (entry.meta?.name && entry.meta.name.toLowerCase() === wanted) return entry;
-  }
-  return undefined;
+  const saved = Object.entries(loadRegistry()).find(([id, meta]) => id === ref || meta?.name?.toLowerCase() === wanted);
+  return saved ? resolveEntry(saved[0]) ?? { logId: saved[0], meta: saved[1] } : undefined;
 }
 
 const MAX_SOUL_LENGTH = 8000;
@@ -1821,11 +980,13 @@ async function deliverAgentMessage({ from, to, text }) {
     return { ok: true, messageId, to: museRef, queued: false };
   }
 
-  const target = findAgent(to);
-  if (!target) return { ok: false, code: "unknown_agent", error: `no agent named "${to}" — use mcp__code_space__list_agents` };
+  const match = findAgent(to);
+  if (!match) return { ok: false, code: "unknown_agent", error: `no agent named "${to}" — use mcp__code_space__list_agents` };
+  const target = await getEntry(match.logId);
+  if (!target) return { ok: false, code: "delivery_failed", error: "Could not reopen the recipient's Pi session." };
   if (from.kind === "agent" && target.logId === from.entry.logId) return { ok: false, code: "bad_request", error: "an agent can't message itself" };
   const toRef = { kind: "agent", name: target.meta?.name ?? target.logId, sessionId: target.logId };
-  const queued = [...openTurns.values()].some((t) => t.logId === target.logId);
+  const queued = target.session.busy;
   let turnText = `${messageHeader(fromRef)}\n\n${body}`;
   if (pendingSeeds.has(target.logId)) {
     turnText = `${pendingSeeds.get(target.logId)}\n\n---\n\n${turnText}`;
@@ -1838,9 +999,7 @@ async function deliverAgentMessage({ from, to, text }) {
     broadcast(from.entry.logId, { type: "agent_message", direction: "out", messageId, from: fromRef, to: toRef, text: body, queued });
   }
   try {
-    const turn = await target.session.sendUserTurn({ input: [{ type: "text", text: turnText }], ifBusy: "queue" });
-    if (turn?.turnId) followedTurns.add(turn.turnId);
-    void pumpTurn(target.logId, turn);
+    await target.session.sendUserTurn({ input: [{ type: "text", text: turnText }], ifBusy: "queue" });
     return { ok: true, messageId, to: toRef, queued };
   } catch (e) {
     const error = `delivery failed: ${String(e?.message ?? e).slice(0, 300)}`;
@@ -1868,82 +1027,7 @@ const mcpDeps = {
     return assistant.user_name;
   },
   askUserRichForm(self, args) {
-    const rawQuestions = Array.isArray(args?.questions)
-      ? args.questions.slice(0, 4)
-      : Array.isArray(args?.steps)
-        ? args.steps.slice(0, 4)
-        : [];
-    if (rawQuestions.length === 0) {
-      return Promise.resolve({ ok: false, error: "AskUserRichForm requires 1–4 questions in `questions`." });
-    }
-    const questions = rawQuestions.map((q, idx) => {
-      const rawKind = typeof q?.kind === "string" ? q.kind.toLowerCase() : "";
-      const kind = ["choice", "text", "file", "embed"].includes(rawKind)
-        ? rawKind
-        : rawKind === "image"
-          ? "file"
-          : rawKind === "sketch"
-            ? "embed"
-            : Array.isArray(q?.options) && q.options.length > 0
-              ? "choice"
-              : "text";
-      const embed =
-        q?.embed && typeof q.embed === "object"
-          ? q.embed
-          : rawKind === "sketch" || q?.canvasPreset
-            ? { type: "scratchpad", ...(q?.canvasPreset ?? {}) }
-            : undefined;
-      return {
-        id: typeof q?.id === "string" && q.id.trim() ? q.id.trim() : `q-${idx + 1}`,
-        header: typeof q?.header === "string" && q.header.trim() ? q.header.trim() : `Question ${idx + 1}`,
-        question: typeof q?.question === "string" && q.question.trim() ? q.question.trim() : "Provide input",
-        kind,
-        required: q?.required !== false,
-        ...(typeof q?.placeholder === "string" ? { placeholder: q.placeholder } : {}),
-        ...(embed ? { embed } : {}),
-        ...(q?.canvasPreset && typeof q.canvasPreset === "object" ? { canvasPreset: q.canvasPreset } : {}),
-        selection: q?.selection ?? { mode: "single" },
-        options: Array.isArray(q?.options) ? q.options.slice(0, 4) : [],
-      };
-    });
-    // Default timeout is 3 minutes (180_000 ms). Setting timeout to null waits forever.
-    const rawTimeout = args?.timeout;
-    const timeoutMs =
-      rawTimeout === null
-        ? null
-        : typeof rawTimeout === "number" && Number.isFinite(rawTimeout) && rawTimeout > 0
-          ? (rawTimeout <= 3600 ? rawTimeout * 1000 : rawTimeout)
-          : 180_000;
-    const userInputId = `rich-${uuidv7()}`;
-    return new Promise((resolve) => {
-      let timer = null;
-      if (timeoutMs !== null) {
-        timer = setTimeout(() => {
-          if (pendingRichInputs.has(userInputId)) {
-            pendingRichInputs.delete(userInputId);
-            resolve({
-              ok: true,
-              text: JSON.stringify({ answered: false, timedOut: true, answers: {} }),
-            });
-            pollUserInputs();
-          }
-        }, timeoutMs);
-        if (typeof timer.unref === "function") timer.unref();
-      }
-      pendingRichInputs.set(userInputId, {
-        userInputId,
-        turnId: null,
-        autoResolutionMs: timeoutMs,
-        rich: true,
-        title: typeof args?.title === "string" ? args.title.trim() : null,
-        logId: self.logId,
-        entry: self,
-        questions,
-        timer,
-        resolve,
-      });
-      pollUserInputs();
-    });
+    return richInputs.request(self, args);
   },
   github: githubToolset,
 };
@@ -1961,18 +1045,19 @@ function isOwnedWorkspacePath(wsDir) {
 }
 
 function deleteSession(id, requestedWorkspaceRoot = null) {
-  cancelPendingRichInputsForSession(id, "Session was deleted.");
+  richInputs.finish(id);
   const entry = resolveEntry(id);
   const logId = entry?.logId ?? id;
-  for (const t of openTurns.values()) {
-    if (t.logId === logId) return { ok: false, code: "turn_running", error: "a turn is running; stop it before deleting the session" };
-  }
+  if (!validSessionId(logId)) return { ok: false, code: "invalid_session", error: "invalid session ID" };
+  if (recovering.has(logId) || (entry && (!entry.ready || entry.session.busy))) return { ok: false, code: "turn_running", error: "a turn is running or the session is opening" };
   let existed = false;
   let metaWorkspaceRoot = entry?.meta?.workspaceRoot ?? null;
   for (const [backendId, candidate] of sessions) {
     if (candidate.logId === logId) {
       if (!metaWorkspaceRoot && candidate.meta?.workspaceRoot) metaWorkspaceRoot = candidate.meta.workspaceRoot;
       sessions.delete(backendId);
+      mcpTokens.delete(candidate.token);
+      void candidate.session.rpc.close().then(() => rmSync(piSessionDir(logId), { recursive: true, force: true }));
       existed = true;
     }
   }
@@ -1985,10 +1070,9 @@ function deleteSession(id, requestedWorkspaceRoot = null) {
   }
   if (existed) {
     delete registry[logId];
-    for (const { meta, logId: liveId } of sessions.values()) registry[liveId] = meta;
-    writeFileSync(REGISTRY_PATH, JSON.stringify(registry, null, 2));
+    writeRegistry(registry);
+    if (!entry) rmSync(piSessionDir(logId), { recursive: true, force: true });
   }
-  if (aliases.delete(logId)) saveAliases();
   prMonitors.forgetSession(logId); // its transcript row is gone; stop watching
   previewWs.closeAllForSession(logId);
   for (const sub of subscribers.get(logId) ?? []) {
@@ -2117,6 +1201,9 @@ async function createPilotSessionInner(body, appSessionId) {
     }
   }
   if (!entry) {
+    // Reject before creating a workspace, cloning anything, or launching Pi.
+    const managedModel = VM_MODE ? await chooseVmModel(body.modelId) : null;
+    if (VM_MODE && !managedModel) return { code: 422, body: { error: VM_MODEL_ERROR, code: "model_unavailable" } };
     const repoPick = body.repo === undefined || body.repo === null ? null : parseRepoInput(body.repo);
     if (body.repo !== undefined && body.repo !== null && !repoPick) {
       return { code: 400, body: { error: "Pick a repository as owner/repo or a github.com URL.", code: "invalid_repo" } };
@@ -2181,7 +1268,7 @@ async function createPilotSessionInner(body, appSessionId) {
     const meta = {
       title: body.title ?? null,
       name: typeof body.name === "string" && body.name.trim() ? body.name.trim() : null,
-      modelId: body.modelId || (await defaultModelId()),
+      modelId: managedModel || body.modelId || null,
       createdAt: new Date().toISOString(),
       workspaceRoot: wsDir,
       repo: repoPick?.slug ?? null,
@@ -2191,36 +1278,36 @@ async function createPilotSessionInner(body, appSessionId) {
       soul: cleanSoul(body.soul),
       projectBriefing: cleanSoul(body.project_briefing),
     };
-    const session = await client.startSession({ workspaceRoot: wsDir, modelId: meta.modelId, approvalMode: "allowAll" });
-    wireSession(session, meta);
-    if (meta.name) {
-      const canonical = await renameBackendSession(session.sessionId, meta.name);
-      if (canonical) {
-        meta.name = canonical;
-        saveRegistry();
+    const id = randomUUID();
+    try { entry = await openSession(id, meta); }
+    catch (error) {
+      if (!repoPick && (!body.workspaceRoot || body.generatedWorkspace === true)) {
+        try { rmdirSync(wsDir); } catch { /* preserve any files */ }
       }
+      return { code: 422, body: { error: String(error.message).slice(0, 500), code: "pi_start_failed" } };
     }
-    broadcast(session.sessionId, { type: "session_started", meta });
-    entry = resolveEntry(session.sessionId);
+    broadcast(id, { type: "session_started", meta });
   }
   if (body.prompt && !entry.meta.initialTurnId) {
-    if (!(await relayUp())) {
-      return { code: 503, body: { error: "credential relay unavailable; retry once it is back", code: "relay_down", sessionId: entry.logId } };
-    }
     try {
       const firstText = entry.meta.name ? `${agentPreamble(entry.meta.name, entry.meta.soul, entry.meta.projectBriefing)}\n\n---\n\n${body.prompt}` : body.prompt;
-      const turn = await entry.session.sendUserTurn({
+      await entry.session.sendUserTurn({
         input: buildTurnInputParts(firstText, body.attachments),
-        reasoningEffort: normEffort(body.reasoningEffort),
+        reasoningEffort: body.reasoningEffort,
+        // Save the idempotency key before sending work across the process
+        // boundary. A lost response must not repeat the first prompt.
+        beforePrompt(turnId) {
+          entry.meta.initialTurnId = turnId;
+          saveRegistry();
+        },
       });
-      if (!turn?.turnId) throw new Error("turn admitted without a turn id");
-      entry.meta.initialTurnId = turn.turnId;
-      saveRegistry();
-      void pumpTurn(entry.logId, turn);
     } catch (e) {
-      const error = String(e?.message ?? e).slice(0, 500);
-      broadcast(entry.logId, { type: "turn_error", error });
-      return { code: 500, body: { error, code: "turn_rejected", sessionId: entry.logId } };
+      if (!e.admissionUnknown) {
+        entry.meta.initialTurnId = null;
+        saveRegistry();
+        const error = String(e?.message ?? e).slice(0, 500);
+        return { code: 422, body: { error, code: "turn_rejected", sessionId: entry.logId } };
+      }
     }
   }
   return {
@@ -2276,32 +1363,7 @@ const server = createServer(async (req, res) => {
     // POST /debug/wire {clear:true} empties the buffer. GET returns the
     // ring buffer. The UI toggle only shows/hides the panel.
     if (req.method === "GET" && path === "/debug/relay") {
-      if (!RELAY_ENABLED) return json(res, 200, { enabled: false, status: "disabled", entries: [], startedAt: null, lastSuccessAt: null, lastFailureAt: null, error: null });
-      try {
-        const response = await fetch(`${RELAY_URL}/__code_space/diagnostics`, { signal: AbortSignal.timeout(2500) });
-        if (!response.ok) throw new Error("unavailable");
-        const data = await response.json();
-        if (data?.ok !== true || !Array.isArray(data.entries)) throw new Error("invalid diagnostics");
-        const entries = data.entries.slice(-100).map((item) => ({
-          id: Number.isSafeInteger(item.id) && item.id >= 0 ? item.id : 0,
-          at: typeof item.at === "string" ? item.at.slice(0, 32) : "",
-          method: typeof item.method === "string" ? item.method.slice(0, 8) : "",
-          path: ["/v1/responses", "/models", "/other"].includes(item.path) ? item.path : "/other",
-          status: Number.isSafeInteger(item.status) && item.status >= 0 ? item.status : 0,
-          durationMs: Number.isSafeInteger(item.durationMs) && item.durationMs >= 0 ? item.durationMs : 0,
-          requestBytes: Number.isSafeInteger(item.requestBytes) && item.requestBytes >= 0 ? item.requestBytes : 0,
-          responseBytes: Number.isSafeInteger(item.responseBytes) && item.responseBytes >= 0 ? item.responseBytes : 0,
-          stage: ["complete", "upstream_http", "credential", "proxy", "upstream_connect", "timeout", "response_stream", "client_disconnect", "blocked", "request"].includes(item.stage) ? item.stage : "other",
-          errorType: typeof item.errorType === "string" ? item.errorType.slice(0, 60) : null,
-        }));
-        return json(res, 200, { enabled: true, status: "up", entries,
-          startedAt: typeof data.startedAt === "string" ? data.startedAt.slice(0, 32) : null,
-          lastSuccessAt: typeof data.lastSuccessAt === "string" ? data.lastSuccessAt.slice(0, 32) : null,
-          lastFailureAt: typeof data.lastFailureAt === "string" ? data.lastFailureAt.slice(0, 32) : null,
-          error: null });
-      } catch {
-        return json(res, 200, { enabled: true, status: "down", entries: [], startedAt: null, lastSuccessAt: null, lastFailureAt: null, error: "Relay is unreachable." });
-      }
+      return json(res, 200, { enabled: false, status: "disabled", entries: [], startedAt: null, lastSuccessAt: null, lastFailureAt: null, error: null });
     }
     if (path === "/debug/wire") {
       if (req.method === "POST") {
@@ -2314,19 +1376,7 @@ const server = createServer(async (req, res) => {
       }
     }
 
-    // Live model catalog via MSP model/list (a query, not a command).
-    if (req.method === "GET" && path === "/models") {
-      if (!connection) return json(res, 503, { error: "pilot not connected" });
-      try {
-        const params = {};
-        const sid = url.searchParams.get("sessionId");
-        if (sid) params.sessionId = sid;
-        const result = await connection.request("model/list", params);
-        return json(res, 200, result);
-      } catch (e) {
-        return json(res, 500, { error: `model/list failed: ${String(e).slice(0, 300)}` });
-      }
-    }
+    if (req.method === "GET" && path === "/models") return json(res, 200, await catalog());
 
     // Repos the repo picker offers: what the GitHub broker credential can
     // see. GitHub is optional, so "not set up" is a 200 with enabled:false.
@@ -2376,8 +1426,8 @@ const server = createServer(async (req, res) => {
     if (req.method === "GET" && path === "/sessions") {
       // Stable app-visible ids; the live backend id rides along so the app
       // can follow backend restarts instead of polling a dead watermark.
-      return json(res, 200, [...sessions.values()].map(({ session, meta, logId }) => ({
-        sessionId: logId, backendSessionId: session.sessionId,
+      return json(res, 200, Object.entries(loadRegistry()).map(([logId, meta]) => ({
+        sessionId: logId, backendSessionId: logId,
         title: meta.title ?? null, name: meta.name ?? null, modelId: meta.modelId ?? null,
       })));
     }
@@ -2405,7 +1455,7 @@ const server = createServer(async (req, res) => {
         const body = await readBody(req).catch(() => ({}));
         if (body.identity === null || (body.name === null && body.email === null)) {
           writeGitIdentityFile(GIT_IDENTITY_PATH, null);
-          const gitconfig = join(dirname(STATE_DIR), "gitconfig");
+          const gitconfig = join(dirname(STATE_BASE), "gitconfig");
           if (existsSync(gitconfig)) {
             const current = readFileSync(gitconfig, "utf8");
             const cleared = mergeGitIdentityIntoGitconfig(current, null, { clear: true });
@@ -2488,7 +1538,7 @@ const server = createServer(async (req, res) => {
           const setup = await runGithubAppSetup(appId, installationId, privateKey, {
             configFile: GITHUB_BROKER_CONFIG,
             profileFile: join(HOME, ".profile"),
-            brokerCaFile: join(dirname(STATE_DIR), "github-broker-ca.pem"),
+            brokerCaFile: join(dirname(STATE_BASE), "github-broker-ca.pem"),
           });
           if (!setup.ok) return json(res, 422, { error: setup.error ?? "GitHub App validation failed — nothing written.", code: "github_app_validation_failed" });
           // Credentials are written and validated; the broker still has to
@@ -2619,7 +1669,7 @@ const server = createServer(async (req, res) => {
     // session gitconfig applies again.
     const mGitAuthor = path.match(/^\/sessions\/([^/]+)\/git-author$/);
     if (req.method === "POST" && mGitAuthor) {
-      const entry = resolveEntry(decodeURIComponent(mGitAuthor[1]));
+      const entry = await getEntry(decodeURIComponent(mGitAuthor[1]));
       if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
       const body = await readBody(req).catch(() => ({}));
       const wsDir = entry.meta?.workspaceRoot ?? null;
@@ -2646,14 +1696,14 @@ const server = createServer(async (req, res) => {
     // (session/rename); returns the canonical name Muse settled.
     const mRename = path.match(/^\/sessions\/([^/]+)\/rename$/);
     if (req.method === "POST" && mRename) {
-      const entry = resolveEntry(decodeURIComponent(mRename[1]));
+      const entry = await getEntry(decodeURIComponent(mRename[1]));
       if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
       const body = await readBody(req).catch(() => ({}));
       const name = typeof body.name === "string" ? body.name.trim() : "";
       if (!name) return json(res, 400, { error: "name required", code: "bad_request" });
       if (isReservedName(name)) return json(res, 409, { error: `"${name}" is reserved for the user's Muse assistant`, code: "reserved_name" });
       const canonical = await renameBackendSession(entry.session.sessionId, name);
-      if (!canonical) return json(res, 409, { error: "Muse rejected the name", code: "rename_rejected" });
+      if (!canonical) return json(res, 409, { error: "Pi rejected the name", code: "rename_rejected" });
       entry.meta.name = canonical;
       if (body.soul !== undefined) {
         entry.meta.soul = cleanSoul(body.soul);
@@ -2670,25 +1720,8 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { name: canonical });
     }
 
-    // Agent-to-agent control: POST /sessions/:id/workflows/:workflowRunId/cancel -> { ok }
-    // (workflow/cancel). Not subagent/readResult: that's a steering command
-    // for the parent agent ("read the result"), not a data read for clients.
-    const mAgent = path.match(/^\/sessions\/([^/]+)\/(workflows)\/([^/]+)\/(cancel)$/);
-    if (req.method === "POST" && mAgent) {
-      const entry = resolveEntry(decodeURIComponent(mAgent[1]));
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      if (!connection) return json(res, 503, { error: "pilot not connected" });
-      const target = decodeURIComponent(mAgent[3]);
-      const backendId = entry.session.sessionId;
-      try {
-        if (mAgent[2] === "workflows" && mAgent[4] === "cancel") {
-          await connection.command("workflow/cancel", { commandId: uuidv7(), sessionId: backendId, workflowRunId: target });
-          return json(res, 200, { ok: true });
-        }
-      } catch (e) {
-        return json(res, 409, { error: String(e?.message ?? e).slice(0, 300), code: "agent_control_rejected" });
-      }
-      return json(res, 404, { error: "not found" });
+    if (req.method === "POST" && /^\/sessions\/[^/]+\/workflows\/[^/]+\/cancel$/.test(path)) {
+      return json(res, 501, { error: "Muse workflows are not supported by Pi.", code: "unsupported" });
     }
 
     // DELETE /sessions/:id -> { ok, sessionId, existed } (idempotent) | 409 turn_running
@@ -2821,219 +1854,49 @@ const server = createServer(async (req, res) => {
       return json(res, 200, { sessionId: id, recovered: true });
     }
 
-    // Agent questions for the user (the `request_user_input` transport).
-    // GET /sessions/:id/user-inputs -> { inputs: [{ userInputId, turnId, autoResolutionMs, questions }] }
-    const mInputs = path.match(/^\/sessions\/([^/]+)\/user-inputs$/);
-    if (req.method === "GET" && mInputs) {
-      const entry = resolveEntry(mInputs[1]);
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      pollUserInputs();
-      return json(res, 200, {
-        inputs: liveUserInputs(entry)
-          .filter((input) => typeof input?.userInputId === "string")
-          .map(summarizeUserInput),
-      });
-    }
-
-    // POST /sessions/:id/user-inputs/answer { userInputId, answers: [{ questionId, selectedLabel?, selectedLabels?, freeText?, note? }] }
-    const mAnswer = path.match(/^\/sessions\/([^/]+)\/user-inputs\/answer$/);
-    if (req.method === "POST" && mAnswer) {
-      const body = await readBody(req);
-      const entry = resolveEntry(mAnswer[1]);
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      const userInputId = body.userInputId;
-      if (typeof userInputId !== "string" || !userInputId) {
-        return json(res, 400, { error: "userInputId required", code: "bad_request" });
+    const mInputs = path.match(/^\/sessions\/([^/]+)\/user-inputs(?:\/(answer|cancel))?$/);
+    if (mInputs) {
+      const id = decodeURIComponent(mInputs[1]);
+      const entry = resolveEntry(id);
+      if (!entry && !Object.hasOwn(loadRegistry(), id)) return json(res, 404, { error: "unknown session", code: "unknown_session" });
+      if (req.method === "GET" && !mInputs[2]) {
+        const inputs = [...(entry?.session.inputs.values() ?? [])].map(({ userInputId, turnId, autoResolutionMs, questions }) => ({ userInputId, turnId, autoResolutionMs, questions }));
+        inputs.push(...richInputs.list(id));
+        return json(res, 200, { inputs });
       }
-      const live = liveUserInputs(entry).find((input) => input?.userInputId === userInputId);
-      if (!live) {
-        return json(res, 404, { error: "no pending input with that id (answered, cancelled, or timed out)", code: "input_not_pending" });
-      }
-      if (pendingRichInputs.has(userInputId)) {
-        const rich = pendingRichInputs.get(userInputId);
-        if (rich.timer) clearTimeout(rich.timer);
-        pendingRichInputs.delete(userInputId);
-        const wsDir = entry.meta?.workspaceRoot ?? null;
-        const rawAnswers = Array.isArray(body.answers) ? body.answers : [];
-        const answersMap = {};
-        for (const ans of rawAnswers) {
-          const questionObj = rich.questions.find((q) => q.id === ans?.questionId);
-          const questionKey = questionObj?.question || questionObj?.header || String(ans?.questionId ?? "question");
-          let filePath = null;
-          const att = ans?.attachment;
-          if (att && typeof att.base64Data === "string" && att.base64Data && wsDir && existsSync(wsDir)) {
-            try {
-              const decoded = Buffer.from(att.base64Data, "base64");
-              if (decoded.byteLength > 0 && decoded.byteLength <= 10 * 1024 * 1024 && !lstatSync(wsDir).isSymbolicLink()) {
-                const csDir = join(wsDir, ".code-space");
-                mkdirSync(csDir, { recursive: true });
-                if (!lstatSync(csDir).isSymbolicLink()) {
-                  const ignorePath = join(csDir, ".gitignore");
-                  if (!existsSync(ignorePath)) writeFileSync(ignorePath, "*\n");
-                  const relDir = ".code-space/inputs";
-                  const absDir = join(wsDir, relDir);
-                  mkdirSync(absDir, { recursive: true });
-                  if (!lstatSync(absDir).isSymbolicLink()) {
-                    const safeId = String(ans?.questionId ?? "q").replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 48) || "q";
-                    const mime = typeof att.mediaType === "string" ? att.mediaType.toLowerCase() : "application/octet-stream";
-                    const origExtMatch = typeof att.name === "string" ? att.name.match(/\.([A-Za-z0-9]{1,8})$/) : null;
-                    const ext = origExtMatch
-                      ? origExtMatch[1].toLowerCase()
-                      : mime.includes("pdf")
-                        ? "pdf"
-                        : mime.includes("text") || mime.includes("json")
-                          ? "txt"
-                          : mime.includes("jpeg") || mime.includes("jpg")
-                            ? "jpg"
-                            : mime.includes("webp")
-                              ? "webp"
-                              : mime.includes("gif")
-                                ? "gif"
-                                : "png";
-                    const fileName = `${safeId}-${Date.now()}.${ext}`;
-                    writeFileSync(join(absDir, fileName), decoded);
-                    filePath = `${relDir}/${fileName}`;
-                  }
-                }
-              }
-            } catch { /* best-effort workspace file write */ }
-          }
-          const freeText = typeof ans?.freeText === "string" && ans.freeText.trim() ? ans.freeText.trim() : null;
-          if (filePath) {
-            answersMap[questionKey] = freeText ? `${filePath} (${freeText})` : filePath;
-          } else if (Array.isArray(ans?.selectedLabels) && ans.selectedLabels.length > 0) {
-            answersMap[questionKey] = questionObj?.selection?.mode === "multiple" ? ans.selectedLabels : ans.selectedLabels[0];
-          } else if (typeof ans?.selectedLabel === "string" && ans.selectedLabel) {
-            answersMap[questionKey] = ans.selectedLabel;
-          } else {
-            answersMap[questionKey] = freeText ?? "";
-          }
+      if (req.method === "POST" && mInputs[2]) {
+        const body = await readBody(req);
+        const cancel = mInputs[2] === "cancel";
+        const answers = cancel ? null : body.answers;
+        if (!cancel && (!Array.isArray(answers) || answers.length < 1 || answers.length > 10)) {
+          return json(res, 400, { error: "Provide one to ten answers", code: "bad_request" });
         }
-        rich.resolve({ ok: true, text: JSON.stringify({ answered: true, answers: answersMap }) });
-        broadcast(entry.logId, { type: "user_input_answered", userInputId });
-        pollUserInputs();
-        return json(res, 200, { ok: true, userInputId });
+        try {
+          if (!richInputs.respond(entry, body.userInputId, answers) && !entry?.session.answerInput(body.userInputId, answers)) {
+            return json(res, 404, { error: "No pending Pi question", code: "input_not_pending" });
+          }
+          return json(res, 200, { ok: true, userInputId: body.userInputId });
+        } catch (error) { return json(res, 400, { error: error.message, code: "answer_rejected" }); }
       }
-      if (!connection) return json(res, 503, { error: "pilot not connected", code: "pilot_down" });
-      try {
-        await connection.command("userInput/answer", {
-          sessionId: entry.session.sessionId,
-          userInputId,
-          commandId: uuidv7(),
-          answers: Array.isArray(body.answers) ? body.answers : [],
-        });
-      } catch (e) {
-        const error = `answer rejected: ${String(e?.message ?? e).slice(0, 300)}`;
-        broadcast(entry.logId, { type: "user_input_error", userInputId, error });
-        return json(res, 400, { error, code: "answer_rejected" });
-      }
-      broadcast(entry.logId, { type: "user_input_answered", userInputId });
-      pollUserInputs();
-      return json(res, 200, { ok: true, userInputId });
     }
 
-    // POST /sessions/:id/user-inputs/cancel { userInputId, reason? }
-    const mCancel = path.match(/^\/sessions\/([^/]+)\/user-inputs\/cancel$/);
-    if (req.method === "POST" && mCancel) {
-      const body = await readBody(req);
-      const entry = resolveEntry(mCancel[1]);
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      const userInputId = body.userInputId;
-      if (typeof userInputId !== "string" || !userInputId) {
-        return json(res, 400, { error: "userInputId required", code: "bad_request" });
-      }
-      const live = liveUserInputs(entry).find((input) => input?.userInputId === userInputId);
-      if (!live) {
-        return json(res, 404, { error: "no pending input with that id (answered, cancelled, or timed out)", code: "input_not_pending" });
-      }
-      if (pendingRichInputs.has(userInputId)) {
-        const rich = pendingRichInputs.get(userInputId);
-        if (rich.timer) clearTimeout(rich.timer);
-        pendingRichInputs.delete(userInputId);
-        rich.resolve({ ok: true, text: JSON.stringify({ answered: false, skipped: true, answers: {} }) });
-        broadcast(entry.logId, { type: "user_input_answered", userInputId });
-        pollUserInputs();
-        return json(res, 200, { ok: true, userInputId });
-      }
-      if (!connection) return json(res, 503, { error: "pilot not connected", code: "pilot_down" });
-      try {
-        await connection.command("userInput/cancel", {
-          sessionId: entry.session.sessionId,
-          userInputId,
-          commandId: uuidv7(),
-          ...(typeof body.reason === "string" && body.reason.trim() ? { reason: body.reason.trim().slice(0, 500) } : {}),
-        });
-      } catch (e) {
-        const error = `cancel rejected: ${String(e?.message ?? e).slice(0, 300)}`;
-        broadcast(entry.logId, { type: "user_input_error", userInputId, error });
-        return json(res, 400, { error, code: "answer_rejected" });
-      }
-      broadcast(entry.logId, { type: "user_input_answered", userInputId });
-      pollUserInputs();
-      return json(res, 200, { ok: true, userInputId });
-    }
-
-    // POST /sessions/:id/turns/interrupt — the "user pressed stop" gesture.
-    // Priority lane, targets the session's foreground turn. Acceptance means
-    // admitted, not stopped: the turn ends on turn/completed (cancelled).
     const mInterrupt = path.match(/^\/sessions\/([^/]+)\/turns\/interrupt$/);
     if (req.method === "POST" && mInterrupt) {
-      const entry = resolveEntry(mInterrupt[1]);
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      cancelPendingRichInputsForSession(entry.logId, "Turn was interrupted by the user.");
-      if (!connection) return json(res, 503, { error: "pilot not connected", code: "pilot_down" });
-      // Prefer the explicit turn id when the session has an open turn under
-      // pump; otherwise the backend resolves the foreground turn at admission.
-      const open = [...openTurns.values()].find(
-        (state) => state && (state.logId === entry.logId || state.logId === entry.session.sessionId),
-      );
-      try {
-        const result = await connection.command("turn/interrupt", {
-          sessionId: entry.session.sessionId,
-          commandId: uuidv7(),
-          ...(open?.turnId ? { turnId: open.turnId } : {}),
-        });
-        if (result && typeof result === "object" && result.status !== "accepted") {
-          return json(res, 409, {
-            error: `interrupt not admitted (status "${String(result.status).slice(0, 80)}") — there may be no running turn`,
-            code: "interrupt_not_admitted",
-          });
-        }
-        const turnId =
-          result && typeof result === "object" && typeof result.turnId === "string"
-            ? result.turnId
-            : (open?.turnId ?? null);
-        return json(res, 200, { ok: true, ...(turnId ? { turnId } : {}) });
-      } catch (e) {
-        const error = `interrupt rejected: ${String(e?.message ?? e).slice(0, 300)}`;
-        return json(res, 400, { error, code: "interrupt_rejected" });
-      }
+      const entry = resolveEntry(decodeURIComponent(mInterrupt[1]));
+      if (entry?.session.turn) richInputs.finish(entry.logId, entry.session.turn.turnId);
+      const turnId = await entry?.session.interrupt();
+      if (!turnId) return json(res, 409, { error: "No active Pi turn", code: "interrupt_not_admitted" });
+      return json(res, 200, { ok: true, turnId });
     }
 
-    // POST /sessions/:id/compact — manually compact the session's conversation context.
     const mCompact = path.match(/^\/sessions\/([^/]+)\/compact$/);
     if (req.method === "POST" && mCompact) {
-      const entry = resolveEntry(decodeURIComponent(mCompact[1]));
+      const entry = await getEntry(decodeURIComponent(mCompact[1]));
       if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      if (!connection) return json(res, 503, { error: "pilot not connected", code: "pilot_down" });
       try {
-        const result = await connection.command("session/compact", {
-          commandId: uuidv7(),
-          sessionId: entry.session.sessionId,
-        });
-        const status =
-          result && typeof result === "object" && typeof result.status === "string"
-            ? result.status
-            : "accepted";
-        const reason =
-          result && typeof result === "object" && typeof result.reason === "string"
-            ? result.reason
-            : undefined;
-        return json(res, 200, { ok: true, status, ...(reason ? { reason } : {}) });
-      } catch (e) {
-        const error = `compact rejected: ${String(e?.message ?? e).slice(0, 300)}`;
-        return json(res, 400, { error, code: "compact_rejected" });
-      }
+        await entry.session.compact();
+        return json(res, 200, { ok: true, status: "accepted" });
+      } catch (error) { return json(res, 400, { error: error.message, code: "compact_rejected" }); }
     }
 
     if (req.method === "POST" && path === "/sessions") {
@@ -3046,31 +1909,31 @@ const server = createServer(async (req, res) => {
     // come from the saved pilot entry; the client may supply only a path.
     const mFileRead = path.match(/^\/sessions\/([^/]+)\/files\/read$/);
     if (req.method === "POST" && mFileRead) {
-      const entry = resolveEntry(decodeURIComponent(mFileRead[1]));
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
+      const id = decodeURIComponent(mFileRead[1]);
+      const meta = validSessionId(id) ? resolveEntry(id)?.meta ?? loadRegistry()[id] : null;
+      if (!meta?.workspaceRoot) return json(res, 404, { error: "unknown session", code: "unknown_session" });
       const body = await readBody(req).catch(() => ({}));
-      if (!entry.meta?.workspaceRoot) return json(res, 409, { error: "Companion working directory is unavailable." });
-      const result = readWorkspaceFile(entry.meta.workspaceRoot, body.path);
+      const result = readWorkspaceFile(meta.workspaceRoot, body.path);
       return json(res, result.ok ? 200 : result.code, result);
     }
 
     const mImageRead = path.match(/^\/sessions\/([^/]+)\/files\/read-image$/);
     if (req.method === "POST" && mImageRead) {
-      const entry = resolveEntry(decodeURIComponent(mImageRead[1]));
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
+      const id = decodeURIComponent(mImageRead[1]);
+      const meta = validSessionId(id) ? resolveEntry(id)?.meta ?? loadRegistry()[id] : null;
+      if (!meta?.workspaceRoot) return json(res, 404, { error: "unknown session", code: "unknown_session" });
       const body = await readBody(req).catch(() => ({}));
-      if (!entry.meta?.workspaceRoot) return json(res, 409, { error: "Companion working directory is unavailable." });
-      const result = readWorkspaceImage(entry.meta.workspaceRoot, body.path);
+      const result = readWorkspaceImage(meta.workspaceRoot, body.path);
       return json(res, result.ok ? 200 : result.code, result);
     }
 
     const mFilesList = path.match(/^\/sessions\/([^/]+)\/files\/list$/);
     if (req.method === "POST" && mFilesList) {
-      const entry = resolveEntry(decodeURIComponent(mFilesList[1]));
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
+      const id = decodeURIComponent(mFilesList[1]);
+      const meta = validSessionId(id) ? resolveEntry(id)?.meta ?? loadRegistry()[id] : null;
+      if (!meta?.workspaceRoot) return json(res, 404, { error: "unknown session", code: "unknown_session" });
       const body = await readBody(req).catch(() => ({}));
-      if (!entry.meta?.workspaceRoot) return json(res, 409, { error: "Companion working directory is unavailable." });
-      const result = listWorkspaceDirectory(entry.meta.workspaceRoot, typeof body.path === "string" ? body.path : "");
+      const result = listWorkspaceDirectory(meta.workspaceRoot, typeof body.path === "string" ? body.path : "");
       return json(res, result.ok ? 200 : result.code, result);
     }
 
@@ -3078,92 +1941,44 @@ const server = createServer(async (req, res) => {
     // item/ref pair from its own DB, never from a browser-provided ref.
     const mToolOutput = path.match(/^\/sessions\/([^/]+)\/tools\/output$/);
     if (req.method === "POST" && mToolOutput) {
-      const entry = resolveEntry(decodeURIComponent(mToolOutput[1]));
-      if (!entry) return json(res, 404, { error: "unknown session", code: "unknown_session" });
-      if (!connection) return json(res, 503, { error: "pilot not connected" });
+      const id = decodeURIComponent(mToolOutput[1]);
       const body = await readBody(req);
-      if (typeof body.itemId !== "string" || typeof body.outputRef !== "string" ||
-          !Number.isSafeInteger(body.offsetBytes) || body.offsetBytes < 0) {
-        return json(res, 400, { error: "invalid tool output request" });
-      }
+      const isPatch = body.outputRef === `${body.itemId}-patch`;
+      if (!validSessionId(id) || typeof body.itemId !== "string" || !validSessionId(body.itemId) ||
+          !validSessionId(body.outputRef ?? "") || (!isPatch && body.outputRef !== body.itemId) ||
+          !Number.isSafeInteger(body.offsetBytes) || body.offsetBytes < 0) return json(res, 400, { error: "invalid tool output request" });
       try {
-        const page = await connection.request("item/readOutput", {
-          sessionId: entry.session.sessionId, itemId: body.itemId, outputRef: body.outputRef,
-          offsetBytes: body.offsetBytes, lengthBytes: 256 * 1024,
-        });
-        return json(res, 200, page);
-      } catch (error) {
-        return json(res, 502, { error: `item/readOutput failed: ${String(error).slice(0, 300)}` });
-      }
+        const data = readFileSync(toolOutputPath(id, body.outputRef));
+        let end = Math.min(data.length, body.offsetBytes + 256 * 1024);
+        while (end < data.length && (data[end] & 0xc0) === 0x80) end--;
+        return json(res, 200, { content: data.subarray(body.offsetBytes, end).toString("utf8"), encoding: "utf8", mediaType: isPatch ? "application/json" : "text/plain",
+          byteLen: data.length, offsetBytes: body.offsetBytes, eof: end >= data.length });
+      } catch { return json(res, 404, { error: "Pi tool output not found" }); }
     }
 
     const mTurn = path.match(/^\/sessions\/([^/]+)\/turns$/);
     if (req.method === "POST" && mTurn) {
       const body = await readBody(req);
-      if (!body.text) return json(res, 400, { error: "text required", code: "bad_request" });
-      if (!(await relayUp())) {
-        return json(res, 503, {
-          error: "credential relay unavailable; retry once it is back",
-          code: "relay_down",
-        });
-      }
-      // A turn for a backend id the serve host no longer knows must not be
-      // a dead end: recover inline (reseed → rewire → admit) under the same
-      // app-visible id, so the UI never grows a duplicate "continued" copy.
-      let entry = resolveEntry(mTurn[1]);
-      if (!entry) {
-        const registry = loadRegistry();
-        const meta = registry[mTurn[1]];
-        if (meta) {
-          unrecovered.add(mTurn[1]);
-          log("turn for unknown backend session", mTurn[1], "— recovering inline");
-          if (await recoverSession(mTurn[1], meta)) {
-            unrecovered.delete(mTurn[1]);
-            entry = resolveEntry(mTurn[1]);
-          }
-        }
-      }
-      if (!entry) {
-        return json(res, 404, {
-          error: "unknown session and automatic recovery failed; see the session transcript for details",
-          code: "unknown_session",
-        });
-      }
-      // First turn after a transcript recovery carries the compacted context
-      // so the replacement backend session picks up where the old one left off.
-      let text = annotateAgentMention(body.text, entry);
-      if (pendingSeeds.has(entry.logId)) {
-        text = `${pendingSeeds.get(entry.logId)}\n\n---\n\nNew user message:\n${text}`;
-        pendingSeeds.delete(entry.logId);
-      }
+      if (typeof body.text !== "string" || !body.text.trim()) return json(res, 400, { error: "text required", code: "bad_request" });
+      const entry = await getEntry(decodeURIComponent(mTurn[1]));
+      if (!entry) return json(res, 404, { error: "unknown or unavailable Pi session", code: "unknown_session" });
+      const seed = pendingSeeds.get(entry.logId);
+      const text = (seed ? seed + "\n\n---\n\n" : "") + annotateAgentMention(body.text, entry);
       const t0 = Date.now();
-      let modelSwitched = false;
-      // The SDK facade has no setModel; apply it through the SDK's own
-      // Connection before admitting the turn. A failed switch fails the turn
-      // rather than silently running the wrong model.
-      if (body.modelId && body.modelId !== entry.meta.modelId) {
-        if (!connection) return json(res, 503, { error: "pilot not connected" });
-        try {
-          await connection.command("session/setModel", {
-            sessionId: entry.session.sessionId,
-            model: { modelId: body.modelId },
-          });
-        } catch (e) {
-          return json(res, 400, { error: `setModel failed: ${String(e).slice(0, 300)}` });
+      const previousModelId = entry.meta.modelId;
+      try {
+        let modelId = body.modelId || undefined;
+        if (modelId === "pi-default") {
+          const { models } = await catalog();
+          modelId = models.find((m) => m.isDefault)?.modelId;
+          if (!modelId) throw new Error("No default model is configured in Pi.");
         }
-        entry.meta.modelId = body.modelId;
-        saveRegistry();
-        modelSwitched = true;
-        log("model switched:", entry.session.sessionId, "->", body.modelId);
-      }
-      const turn = await entry.session.sendUserTurn({
-        input: buildTurnInputParts(text, body.attachments),
-        ifBusy: body.ifBusy ?? "queue",
-        reasoningEffort: normEffort(body.reasoningEffort),
-      });
-      const admitMs = Date.now() - t0;
-      pumpTurn(entry.logId, turn);
-      return json(res, 200, { turnId: turn.turnId, admitMs, modelSwitched, modelId: entry.meta.modelId });
+        const turn = await entry.session.sendUserTurn({ input: buildTurnInputParts(text, body.attachments),
+          ifBusy: body.ifBusy ?? "queue", modelId, reasoningEffort: body.reasoningEffort });
+        if (seed && pendingSeeds.get(entry.logId) === seed) pendingSeeds.delete(entry.logId);
+        return json(res, 200, { turnId: turn.turnId, admitMs: Date.now() - t0,
+          modelSwitched: previousModelId !== entry.meta.modelId, modelId: entry.meta.modelId });
+      } catch (error) { return json(res, 400, { error: String(error.message).slice(0, 500), code: "turn_rejected" }); }
     }
 
     // JSON poll endpoint for the worker (request/response actions can't hold SSE).
@@ -3174,13 +1989,7 @@ const server = createServer(async (req, res) => {
       const entry = resolveEntry(mPoll[1]);
       if (entry) {
         const events = (eventLog.get(entry.logId) ?? []).filter((e) => e.seq > since);
-        // Does this session have a turn the pilot is actively pumping?
-        // The worker uses this to reconcile phantom "running" states when
-        // the backend died and the turn_error broadcast was missed.
-        let hasOpenTurn = false;
-        for (const t of openTurns.values()) {
-          if (t.logId === entry.logId) { hasOpenTurn = true; break; }
-        }
+        const hasOpenTurn = entry.session.busy;
         return json(res, 200, {
           events, latestSeq: eventSeq,
           sessionId: entry.logId, backendSessionId: entry.session.sessionId,
@@ -3190,7 +1999,7 @@ const server = createServer(async (req, res) => {
       // No live backend session (failed recovery, mid-restart): still serve
       // the persisted transcript — including recovery_failed — so the app
       // can surface it instead of spinning on a dead watermark.
-      if (existsSync(eventPath(mPoll[1]))) {
+      if (validSessionId(mPoll[1]) && (eventLog.has(mPoll[1]) || existsSync(eventPath(mPoll[1])))) {
         const fileEvents = loadEventLog(mPoll[1]).filter((e) => e.seq > since);
         const latest = fileEvents.length
           ? fileEvents[fileEvents.length - 1].seq
@@ -3206,9 +2015,10 @@ const server = createServer(async (req, res) => {
 
     const mEvents = path.match(/^\/sessions\/([^/]+)\/events$/);
     if (req.method === "GET" && mEvents) {
-      const entry = resolveEntry(mEvents[1]);
-      if (!entry) return json(res, 404, { error: "unknown session" });
-      const sessionId = entry.logId;
+      const sessionId = decodeURIComponent(mEvents[1]);
+      if (!validSessionId(sessionId) || !Object.hasOwn(loadRegistry(), sessionId)) {
+        return json(res, 404, { error: "unknown session" });
+      }
       res.writeHead(200, {
         "content-type": "text/event-stream",
         "cache-control": "no-cache",
@@ -3236,13 +2046,14 @@ const server = createServer(async (req, res) => {
 async function shutdown(sig) {
   if (shuttingDown) return;
   shuttingDown = true;
-  log(sig, "received — closing serve host cleanly");
+  log(sig, "received — closing Pi companions");
   terminals.closeAll();
-  try {
-    if (client) await client.close();
-  } catch (e) {
-    log("clean close failed:", String(e).slice(0, 160));
-  }
+  await Promise.allSettled([...sessions.values()].map(async ({ session }) => {
+    // Cancel while the pipe is still writable; EOF alone lets Pi finish
+    // pending work, potentially keeping tools alive after a pilot restart.
+    if (session.turn?.promptSent) session.rpc.send({ type: "abort" });
+    await session.rpc.close();
+  }));
   process.exit(0);
 }
 process.on("SIGTERM", () => shutdown("SIGTERM"));
@@ -3254,62 +2065,9 @@ if (isMainModule) {
   boot().catch((e) => { console.error("boot failed:", e); process.exit(1); });
 }
 
-// Exported for the node:test regression suite (pilot/recovery.test.mjs);
-// the daemon path above is unaffected.
 export const __test__ = {
-  buildRecoverySeed,
-  resolveEntry,
-  wireSession,
-  saveRegistry,
-  loadRegistry,
-  createPilotSessionOnce,
-  defaultWorkspacePath,
-  createWorkspacePath,
-  loadAliases,
-  loadEventLog,
-  saveAliases,
-  healthPayload,
-  agentDirectory,
-  agentPreamble,
-  cleanSoul,
-  soulBlock,
-  annotateAgentMention,
-  mcpTokens,
-  mcpDeps,
-  isReservedName,
-  setAssistant,
-  loadAssistant,
-  getAssistant: () => assistant,
-  findAgent,
-  deliverAgentMessage,
-  readMuseInbox,
-  museServeEnv,
-  withProxyFallback,
-  githubSessionEnv,
-  brokerUp,
-  parseProxyAssignments,
-  onHostNotification,
-  followedTurns,
-  deleteSession,
-  renameBackendSession,
-  pickDefaultModelId,
-  defaultModelId,
-  relayUp,
-  waitForRelay,
-  relayDisabledConfigWarning,
-  RELAY_ENABLED,
-  uuidv7,
-  summarizeUserInput,
-  pollUserInputs,
-  pumpTurn,
-  describeStuckItem,
-  isCancelledOutcome,
-  turnReadiness,
-  openTurns,
-  aliases,
-  sessions,
-  pendingSeeds,
-  eventLog,
-  unrecovered,
-  surfacedInputs,
+  resolveEntry, loadRegistry, createPilotSessionOnce, defaultWorkspacePath, createWorkspacePath,
+  healthPayload, agentDirectory, agentPreamble, cleanSoul, soulBlock, annotateAgentMention, mcpDeps,
+  isReservedName, setAssistant, loadAssistant, getAssistant: () => assistant, findAgent, deliverAgentMessage,
+  readMuseInbox, withProxyFallback, githubSessionEnv, brokerUp, parseProxyAssignments, deleteSession, uuidv7, sessions,
 };

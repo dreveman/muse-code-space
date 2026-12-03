@@ -72,6 +72,12 @@ test("request_user_input accepts a bare answers array as output", () => {
   assert.deepEqual(preview.questions[0].answer.labels, ["Small fix"]);
 });
 
+test("a skipped Pi question shows as not answered, not waiting", () => {
+  const preview = userInputPreviewForTool(details("request_user_input", ARGS, "completed", '{"answered":false,"answers":[]}'));
+  assert.equal(preview.unanswered, true);
+  assert.equal(preview.answered, 0);
+});
+
 test("request_user_input preview fails closed on unverified input", () => {
   assert.equal(userInputPreviewForTool(details("request_user_input", ARGS, "failed", OUTPUT, "nope")), null, "failed calls");
   assert.equal(userInputPreviewForTool(details("request_user_input", "{broken")), null, "bad args");

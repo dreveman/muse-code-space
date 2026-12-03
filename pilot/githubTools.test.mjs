@@ -226,6 +226,8 @@ test("the MCP server lists GitHub tools only when enabled and dispatches calls",
     github: toolset,
   };
   const call = (message) => handleMcpRequest("tok", message, deps);
+  const init = await call({ jsonrpc: "2.0", id: 0, method: "initialize", params: { protocolVersion: "2025-06-18" } });
+  assert.equal(init.result.serverInfo.name, "code-space");
   const tools = await call({ jsonrpc: "2.0", id: 1, method: "tools/list" });
   assert.deepEqual(tools.result.tools.map((t) => t.name), [...MCP_TOOLS, ...GITHUB_TOOLS].map((t) => t.name));
   const listed = await call({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "github_list_prs", arguments: {} } });

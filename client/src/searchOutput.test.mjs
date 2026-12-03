@@ -20,6 +20,16 @@ test('real native text search rows group by file without counting context as mat
   assert.equal(p.name, 'Searched'); assert.equal(p.detail, '“MCS_SEARCH_PROBE”'); assert.equal(p.view, 'search'); assert.equal(p.metric, '2 matches · 2 files');
 });
 
+test('Pi grep uses the native grouped search transcript and keeps unrecognized output raw', () => {
+  const grep = { tool: 'grep', args: '{"path":"sample.txt","pattern":"new"}' };
+  const result = details('sample.txt:2:new line', grep);
+  assert.equal(searchMetric(searchPreviewForTool(result)), '1 match · 1 file');
+  assert.equal(toolPresentation({ label: 'Ran grep', details: result, running: false, workspaceRoot: '/workspace' }).view, 'search');
+  assert.equal(searchMetric(searchPreviewForTool(details('No matches found', grep))), 'No matches');
+  assert.equal(searchPreviewForTool(details('No matches found', { ...grep, truncated: true })), null);
+  assert.equal(searchPreviewForTool(details('Permission denied', grep)), null);
+});
+
 test('zero matches is shown honestly, but incomplete results never say no matches', () => {
   assert.equal(searchMetric(searchPreviewForTool(details(''))), 'No matches');
   assert.equal(searchPreviewForTool(details('', { truncated: true })), null);

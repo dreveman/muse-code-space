@@ -1,7 +1,7 @@
 import type { ToolDetails } from "../../server/src/toolDetails";
 import { searchMetric, searchPreviewForTool } from "./searchOutput.ts";
-// Read/write file views use only verified tool output (read_file) or the
-// accepted write_file argument. Unknown/failed calls keep their raw view.
+// File views use verified read results or confirmed native writes.
+// Unknown/failed calls keep their raw view.
 export type FileLine = { number: number; text: string };
 export type FilePreview = { lines: FileLine[]; bytes: number; partial: boolean; path: string | null };
 const MAX_FILE_PREVIEW_BYTES = 256 * 1024;
@@ -31,20 +31,24 @@ export function filePreviewForTool(details: ToolDetails | null): FilePreview | n
           (lines.length > 0 && Number(match[1]) !== lines.at(-1)!.number + 1)) return null;
       lines.push({ number: Number(match[1]), text: match[2]! });
     }
-    return safePreview(lines, new TextEncoder().encode(lines.map(line => line.text).join("\n")).length, details.truncated, header![1] ?? null);
+    const partial = details.truncated || (details.outputRef?.byteLen ?? 0) > new TextEncoder().encode(output).length;
+    return safePreview(lines, new TextEncoder().encode(lines.map(line => line.text).join("\n")).length, partial, header![1] ?? null);
   }
-  if (details.tool?.toLowerCase() === "write_file") {
+  const tool = details.tool?.toLowerCase();
+  if (tool === "write_file" || tool === "write") {
     if (!details.args || details.args.length > MAX_FILE_PREVIEW_BYTES * 2) return null;
-    let content: unknown;
-    try { content = (JSON.parse(details.args) as { content?: unknown }).content; } catch { return null; }
-    if (typeof content !== "string") return null;
+    let args: { path?: unknown; content?: unknown } | null;
+    try { args = JSON.parse(details.args); } catch { return null; }
+    if (typeof args?.content !== "string") return null;
+    const { path, content } = args;
     const bytes = new TextEncoder().encode(content).length;
-    // Only render the submitted content as the written file when Muse's
-    // completed result confirms that exact byte count.
-    const confirmation = /^wrote (\d+) bytes to /i.exec(details.output ?? "");
-    if (!confirmation || Number(confirmation[1]) !== bytes) return null;
-    let path: unknown;
-    try { path = (JSON.parse(details.args) as { path?: unknown }).path; } catch { return null; }
+    // Only show the attempted body as the written file on confirmed success.
+    if (tool === "write") {
+      if (typeof path !== "string" || details.writtenFile?.path !== path || details.writtenFile.byteLen !== bytes) return null;
+    } else {
+      const confirmation = /^wrote (\d+) bytes to /i.exec(details.output ?? "");
+      if (!confirmation || Number(confirmation[1]) !== bytes) return null;
+    }
     return safePreview(contentLines(content).map((text, i) => ({ number: i + 1, text })), bytes, false, typeof path === "string" ? path : null);
   }
   return null;
@@ -144,7 +148,7 @@ export type UserInputQuestionPreview = {
   options: UserInputOptionPreview[];
   answer: UserInputAnswerPreview | null;
 };
-export type UserInputPreview = { questions: UserInputQuestionPreview[]; total: number; answered: number };
+export type UserInputPreview = { questions: UserInputQuestionPreview[]; total: number; answered: number; unanswered: boolean };
 
 function cleanPreviewText(value: unknown, max: number): string | null {
   if (typeof value !== "string") return null;
@@ -152,9 +156,9 @@ function cleanPreviewText(value: unknown, max: number): string | null {
   return text && text.length <= max && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text) ? text : null;
 }
 function optionPreviewText(value: unknown): string | null {
-  if (typeof value === "string") return cleanPreviewText(value, 4000);
-  if (!value || typeof value !== "object") return null;
-  return cleanPreviewText((value as { content?: unknown }).content, 4000);
+  const content = typeof value === "string" ? value : (value as { content?: unknown } | null)?.content;
+  if (typeof content !== "string" || content.length > 4000 || !cleanPreviewText(content, 4000)) return null;
+  return content.trim();
 }
 // A request_user_input call is a structured question, not a blob of JSON:
 // render its questions from the args (meaningful while the agent is still
@@ -218,9 +222,11 @@ export function userInputPreviewForTool(details: ToolDetails | null): UserInputP
   // Answers, when the completed output carries them in any of the shapes
   // the host returns (`{"answered": true, "answers": {"<question text>": ...}}`
   // for AskUserRichForm, or array-shaped `answers` for request_user_input).
+  let unanswered = false;
   if (details.output && details.output.length <= 200_000) {
     try {
       const out: unknown = JSON.parse(details.output);
+      unanswered = (out as { answered?: unknown })?.answered === false;
       const rawAnswersField = (out as { answers?: unknown })?.answers;
       if (rawAnswersField && typeof rawAnswersField === "object" && !Array.isArray(rawAnswersField)) {
         const mapRecord = rawAnswersField as Record<string, unknown>;
@@ -276,7 +282,7 @@ export function userInputPreviewForTool(details: ToolDetails | null): UserInputP
       }
     } catch { /* keep the questions; the raw view still has the output */ }
   }
-  return { questions, total: questions.length, answered: questions.filter((q) => q.answer !== null).length };
+  return { questions, total: questions.length, answered: questions.filter((q) => q.answer !== null).length, unanswered };
 }
 
 export function fileMetric(preview: FilePreview): string {
@@ -441,9 +447,9 @@ function githubMonitorLabel(ctx: ToolContext, args: Record<string, unknown> | nu
 const adapters: readonly ToolAdapter[] = [
   { id: "bash", tools: new Set(["bash"]), label: (ctx, args) => ({ name: ctx.running ? "Running bash" : "Ran bash", detail: bashDescription(args?.description) }), view: "command", command: bashCommand, emphasizeName: nonzeroBashExit },
   { id: "read", tools: new Set(["read_file", "read"]), label: (ctx, args) => actionLabel("Reading", "Read", "Read failed", ctx, args), view: "file", showDuration: false, metric: fileStat },
-  { id: "write", tools: new Set(["write_file"]), label: (ctx, args) => actionLabel("Writing", "Wrote", "Write failed", ctx, args), view: "file", showDuration: false, metric: fileStat },
+  { id: "write", tools: new Set(["write_file", "write"]), label: (ctx, args) => actionLabel("Writing", "Wrote", "Write failed", ctx, args), view: "file", showDuration: false, metric: fileStat },
   { id: "edit", tools: new Set(["edit_file", "edit"]), label: (ctx, args) => actionLabel("Editing", "Edited", "Edit failed", ctx, args), view: "diff", showDuration: false },
-  { id: "search", tools: new Set(["search"]), label: (ctx, args, failed) => ({ name: ctx.running ? "Searching" : failed ? "Search failed" : "Searched", detail: searchPattern(args?.pattern) }), view: "search", metric: (ctx) => { const preview = searchPreviewForTool(ctx.details); return preview ? searchMetric(preview) : null; } },
+  { id: "search", tools: new Set(["search", "grep"]), label: (ctx, args, failed) => ({ name: ctx.running ? "Searching" : failed ? "Search failed" : "Searched", detail: searchPattern(args?.pattern) }), view: "search", metric: (ctx) => { const preview = searchPreviewForTool(ctx.details); return preview ? searchMetric(preview) : null; } },
   { id: "skill", tools: new Set(["read_skill"]), label: (ctx, args) => ({ name: ctx.running ? "Reading skill" : ctx.details?.failureReason || /^(failed|rejected|cancelled|canceled)$/i.test(ctx.details?.status ?? "") ? "Read skill failed" : "Read skill", detail: skillDetail(args) }), view: "skill", showDuration: false, metric: skillStat },
   { id: "todos", tools: new Set(["write_todos"]), label: (ctx, args, failed) => ({ name: ctx.running ? "Updating plan" : failed ? "Plan update failed" : "Updated plan", detail: todosDetail(args) }), view: "todos", showDuration: false, metric: todosStat, emphasizeName: (ctx) => !ctx.running && (!!ctx.details?.failureReason || /^(failed|rejected|cancelled|canceled)$/i.test(ctx.details?.status ?? "")) },
   { id: "user-input", tools: USER_INPUT_TOOLS, label: (ctx, args, failed) => ({ name: ctx.running ? "Asking you" : failed ? "Question failed" : "Asked you", detail: userInputDetail(args) }), view: "user-input", metric: userInputStat, emphasizeName: (ctx) => !ctx.running && (!!ctx.details?.failureReason || /^(failed|rejected|cancelled|canceled)$/i.test(ctx.details?.status ?? "")) },
