@@ -29,7 +29,7 @@ jobs:
           node --check pilot/preview.mjs
           node --check pilot/terminals.mjs
           bash -n pilot/install.sh pilot/watchdog.sh web/stage-snapshot.sh
-          python3 -m py_compile pilot/github_broker.py pilot/muse_relay.py pilot/setup_github_broker.py pilot/check_pi_vm_credential.py
+          python3 -m py_compile pilot/github_broker.py pilot/muse_relay.py pilot/setup_github_broker.py pilot/check_pi_vm_credential.py pilot/fetch_pi_vm_credential.py
 
       - name: Python tests (broker, relay, setup, watchdog)
         run: |

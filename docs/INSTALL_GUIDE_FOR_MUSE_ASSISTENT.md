@@ -6,26 +6,42 @@ CLI, Muse SDK, or old model credential relay. An installation can be healthy
 with **zero** models: every companion stays unavailable until an eligible
 provider and its Secure Vault credential are set up.
 
-## 0. Provision Pi through the platform
+## 0. Install Pi from upstream
 
-1. Ask the VM operator for a platform-approved Pi build with RPC support,
-   including `get_available_models` and `agent_settled`, and the built-in MCP
-   extension. Prefer the VM image or an operator-provided signed/pinned
-   package. The Meta developer-machine command `feature install pi` is only
-   appropriate if the VM owner confirms it is supported and allowed on this
-   VM. Do not use an unapproved public installer, mirror, or proxy to work
-   around a denied install. If no approved build is available, stop here.
-2. Put the approved executable on the pilot service user's PATH, or set
-   `MUSE_CODE_SPACE_PI_BIN` to its absolute path. Check `pi --version` and
-   that Node.js 20+, Python 3, curl, and git are installed. Use the correct
-   service account and HOME for this VM; do not copy another user's Pi
-   profile or credentials onto it.
+1. Download and install Pi from its upstream location — the Pi project
+   (earendil-works/pi) at pi.dev. The official installer pins all
+   dependencies and installs a managed Pi under `~/.pi/agent`:
+
+   ```bash
+   curl -fsSL https://pi.dev/install.sh | sh
+   ```
+
+   Pi requires Node.js 22.19 or newer (the installer can install Node if
+   it is missing). Alternatively, with a suitable Node already present,
+   install the same upstream package from npm (transitive dependencies
+   are not pinned with this route):
+
+   ```bash
+   npm install -g --ignore-scripts @earendil-works/pi-coding-agent
+   ```
+
+   The build must have RPC support, including `get_available_models` and
+   `agent_settled`, and the built-in MCP extension — the upstream release
+   ships both. Update later with `pi update`. Install from upstream rather
+   than an unofficial mirror or proxy.
+2. The managed install's binary is `~/.pi/agent/bin/pi`, which is not on
+   the pilot service user's PATH by default — set
+   `MUSE_CODE_SPACE_PI_BIN` to its absolute path when running
+   `pilot/install.sh`. Check `pi --version` and that Node.js 20+,
+   Python 3, curl, and git are installed. Use the correct service
+   account and HOME for this VM; do not copy another user's Pi profile
+   or credentials onto it.
 3. Use the same reviewed checkout revision on the builder and pilot hosts.
    Run only on the intended VM, with permission to install its systemd units:
 
    ```bash
    cd ~/workspace/github/dreveman/muse-code-space
-   pilot/install.sh
+   MUSE_CODE_SPACE_PI_BIN=~/.pi/agent/bin/pi pilot/install.sh
    ```
 
    The installer launches Pi pilot VM mode. With `--no-enable` use
@@ -34,36 +50,91 @@ provider and its Secure Vault credential are set up.
    Muse model relay separately with operator approval; the Pi pilot never
    uses it. There is no automatic migration of Muse sessions.
 
-## 1. Approve an endpoint and connect a model credential
+## 1. Offer provider credentials and connect model routes
 
-**Do not treat reachability as approval.** Obtain the exact model API base
-URL, protocol, and authorized authentication setup from the Muse/Hatch
-owner. Use the platform-approved inference route. Do not try direct public
-provider hosts, disable Sentinel, or reuse the old `api.meta.ai` route or
-`custom.meta-model-api` credential; the pilot rejects that legacy setup.
-No model endpoint is allowlisted by default.
+The VM pilot starts with an empty model catalog. **At install time, offer
+the owner credentials for every provider the installed Pi binary supports
+in VM mode** (see the table below) — OpenAI, Anthropic (Claude), Google
+(Gemini), and the other listed routes. The owner picks which providers to
+connect; each connected provider is a separate Secure Vault credential, a
+separate entry in the policy, and a separate provider block in
+`models.json`. A provider the owner declines simply stays unavailable —
+never connect a credential the owner did not choose, and never reuse the
+old `api.meta.ai` route or `custom.meta-model-api` credential; the pilot
+rejects that legacy setup. **Do not treat reachability as approval** for
+any route not in this table: obtain its exact base URL, protocol, and
+authorized authentication setup from the owner first.
 
-1. In Secure Vault, have the user connect a custom API credential for the
-   **approved** route, under its designated `custom.*` name. The connector
-   must be scoped to the exact domain and use the placement approved for
-   that route. Never ask the user to paste credentials in chat. Never write
-   real credentials or `hsurr:` surrogates into Pi configuration, source, or
-   logs. Check issuance by exit code only, as the pilot user:
+VM mode permits only the `anthropic-messages`, `openai-completions`, and
+`openai-responses` APIs. The installed Pi binary's provider catalog
+(`pi-ai`'s provider data) is the source of truth for what Pi supports;
+the routes below are the ones whose API Pi speaks in an allowed form:
+
+| Provider | Policy/`models.json` ID | API | Base URL | Vault credential | Key placement |
+| --- | --- | --- | --- | --- | --- |
+| OpenAI | `vm-openai` | `openai-responses` | `https://api.openai.com/v1` | `custom.openai` | bearer header |
+| Anthropic (Claude) | `vm-anthropic` | `anthropic-messages` | `https://api.anthropic.com` | `custom.anthropic` | `x-api-key` header |
+| Google (Gemini, OpenAI-compatible endpoint) | `vm-google` | `openai-completions` | `https://generativelanguage.googleapis.com/v1beta/openai` | `custom.google` | bearer header |
+| xAI (Grok) | `vm-xai` | `openai-responses` | `https://api.x.ai/v1` | `custom.xai` | bearer header |
+| OpenRouter | `vm-openrouter` | `openai-completions` | `https://openrouter.ai/api/v1` | `custom.openrouter` | bearer header |
+| DeepSeek | `vm-deepseek` | `openai-completions` | `https://api.deepseek.com` | `custom.deepseek` | bearer header |
+| Groq | `vm-groq` | `openai-completions` | `https://api.groq.com/openai/v1` | `custom.groq` | bearer header |
+| Together | `vm-together` | `openai-completions` | `https://api.together.ai/v1` | `custom.together` | bearer header |
+| Fireworks | `vm-fireworks` | `openai-completions` | `https://api.fireworks.ai/inference/v1` | `custom.fireworks` | bearer header |
+| Cerebras | `vm-cerebras` | `openai-completions` | `https://api.cerebras.ai/v1` | `custom.cerebras` | bearer header |
+| Moonshot (Kimi) | `vm-moonshotai` | `openai-completions` | `https://api.moonshot.ai/v1` | `custom.moonshotai` | bearer header |
+| MiniMax | `vm-minimax` | `anthropic-messages` | `https://api.minimax.io/anthropic` | `custom.minimax` | `x-api-key` header |
+| Mistral (OpenAI-compatible endpoint) | `vm-mistral` | `openai-completions` | `https://api.mistral.ai/v1` | `custom.mistral` | bearer header |
+| Hugging Face router | `vm-huggingface` | `openai-completions` | `https://router.huggingface.co/v1` | `custom.huggingface` | bearer header |
+| NVIDIA | `vm-nvidia` | `openai-completions` | `https://integrate.api.nvidia.com/v1` | `custom.nvidia` | bearer header |
+
+Notes on the table:
+
+- Google's and Mistral's native Pi APIs (`google-generative-ai`,
+  `mistral-conversations`) are **not** in the VM allowlist, so use their
+  OpenAI-compatible endpoints as shown. If the allowlist ever grows, the
+  native routes become preferable.
+- Pi providers that cannot work in VM mode today — Amazon Bedrock, Google
+  Vertex, and Azure (cloud IAM or per-resource endpoints and non-allowlisted
+  APIs), GitHub Copilot and OpenAI Codex (OAuth account flows, not API
+  keys), and Meta (`api.meta.ai` is hard-blocked by the pilot) — stay
+  unavailable. Do not improvise transports for them.
+- When a future Pi release adds providers, check each one's API in Pi's
+  bundled provider data: if it is one of the three allowed APIs and it
+  authenticates with a static API key at a fixed HTTPS base URL, add a row
+  in the same shape; otherwise leave it unavailable.
+
+For **each** provider the owner chooses:
+
+1. In Secure Vault, have the user connect the custom API credential under
+   the `custom.*` name from the table, scoped to the exact API host and
+   using the listed key placement. Never ask the user to paste credentials
+   in chat. Never write real credentials or `hsurr:` surrogates into Pi
+   configuration, source, or logs. Check issuance by exit code only, as
+   the pilot user:
 
    ```bash
-   python3 ~/workspace/muse-code-space-pilot/check_pi_vm_credential.py custom.YOUR_APPROVED_CREDENTIAL
+   python3 ~/workspace/muse-code-space-pilot/check_pi_vm_credential.py custom.openai
    ```
 
-2. Configure a **dedicated** Pi agent directory for the approved model route.
-   Use a custom provider ID starting with `vm-` and explicit model IDs in
-   `models.json`. The provider needs the VM owner's approved credential
-   transport; issuance alone is not a transport and Code Space does not
-   install a new external relay or pass raw Vault material to Pi. Follow
-   the platform's instructions for their supported auth wiring. If there
-   is no approved Pi-compatible transport yet, keep the catalog empty.
-   Only standard `anthropic-messages`, `openai-completions`, and
-   `openai-responses` are currently permitted in VM mode. Ambient Pi
-   profiles and user-installed extensions are not used for VM companions.
+2. Configure the **dedicated** Pi agent directory (one directory serves
+   all providers). In its `models.json`, add the provider block with the
+   `vm-` ID, base URL, and API from the table, explicit model IDs, and the
+   credential transport: the pilot ships
+   `pilot/fetch_pi_vm_credential.py` for exactly this — Pi runs it at
+   request time via the `!command` form of `apiKey`, it prints the Vault
+   surrogate for that one request, and nothing secret is ever written to
+   disk or config:
+
+   ```json
+   "apiKey": "!python3 /home/hatch/workspace/muse-code-space-pilot/fetch_pi_vm_credential.py custom.openai"
+   ```
+
+   **Copy each model's full metadata from Pi's bundled catalog entry for
+   that exact model ID** (`reasoning`, `input`, `contextWindow`,
+   `maxTokens`) — a bare `{ "id": ... }` entry leaves Pi with tiny default
+   limits and the model loops on truncated replies. Ambient Pi profiles
+   and user-installed extensions are not used for VM companions.
 3. The authorized operator writes `pi-model-policy.json` next to the
    runtime's `state/` directory. Keep the policy and its dedicated Pi
    directory protected from untrusted companion or project changes. This
@@ -76,10 +147,10 @@ No model endpoint is allowlisted by default.
      "agentDir": "/absolute/operator-managed/path/to/pi-vm-agent",
      "providers": [
        {
-         "id": "vm-approved-provider",
+         "id": "vm-openai",
          "api": "openai-responses",
-         "baseUrl": "https://approved-endpoint.invalid/v1",
-         "credential": "custom.YOUR_APPROVED_CREDENTIAL"
+         "baseUrl": "https://api.openai.com/v1",
+         "credential": "custom.openai"
        }
      ]
    }
@@ -98,6 +169,23 @@ No model endpoint is allowlisted by default.
    accepts the credential and actually serves a model; issuance/catalog
    discovery is not proof of inference. Revoke the test credential and
    confirm new turns are refused rather than falling back to another host.
+
+   Two host gotchas, both already solved on a correctly installed VM —
+   check them before debugging a provider that "should" work:
+
+   - **TLS through the egress proxy.** Pi runs on Node, which does not
+     read the host's system CA bundle. If the host reaches the internet
+     through a TLS-intercepting egress proxy, provider calls fail with
+     `SELF_SIGNED_CERT_IN_CHAIN` even though `curl` works. Point Node at
+     the same CA bundle the host's own tools use via the pilot's
+     host-local override file (loaded by the pilot unit):
+     `NODE_EXTRA_CA_CERTS=<host CA bundle>` in
+     `~/workspace/muse-code-space-pilot/pi.env` (mode 0600), then restart
+     the pilot.
+   - **App session status lags the pilot.** A finished turn shows as
+     still running in the Space until the session's pilot events are
+     synced (the `syncPilotEvents` action). Sync before concluding a
+     turn is stuck.
 
 GitHub is separate and optional. Use the approved credential flow and the
 [GitHub broker setup](PILOT.md#github-broker) if requested. No GitHub

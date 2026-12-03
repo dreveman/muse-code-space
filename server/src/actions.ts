@@ -2513,9 +2513,18 @@ export const Actions = {
             outSchema,
           ).catch(() => null);
           if (tail && tail.data) {
-            const combined = Buffer.concat([Buffer.from(out.data, "base64"), Buffer.from(tail.data, "base64")]);
+            // No Buffer in the share (Cloudflare) bundle: decode/concat
+            // with atob/btoa + Uint8Array instead.
+            const decodeB64 = (b64: string): Uint8Array => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+            const headBytes = decodeB64(out.data);
+            const tailBytes = decodeB64(tail.data);
+            const combined = new Uint8Array(headBytes.length + tailBytes.length);
+            combined.set(headBytes);
+            combined.set(tailBytes, headBytes.length);
+            let binary = "";
+            for (const byte of combined) binary += String.fromCharCode(byte);
             out = {
-              data: combined.toString("base64"),
+              data: btoa(binary),
               next: tail.next,
               exited: tail.exited,
               exitCode: tail.exitCode,

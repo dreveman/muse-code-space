@@ -250,15 +250,6 @@ function piEnv(extra = {}) {
   // The extension can run this pilot using Pi's bundled Bun. Worker Pi
   // processes must run the agent CLI, not inherit Bun's entry-point mode.
   delete env.BUN_BE_BUN;
-  // These describe the *parent* Agentcloud RPC host/session. Companions
-  // use Code Space's own question bridge and Pi session files instead.
-  if (env.META_PI_CALLER === "agentcloud") {
-    delete env.META_PI_CALLER;
-    delete env.AGENT_SESSION_ID;
-  }
-  delete env.META_PI_AGENTCLOUD_INTERACTION;
-  delete env.META_PI_AGENTCLOUD_SESSION_TOOLS;
-  delete env.META_PI_AGENTCLOUD_RESUME;
   return env;
 }
 
