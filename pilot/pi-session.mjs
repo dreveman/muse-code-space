@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { PiRpc, piModelId, piText, supportedThinking } from "./pi-rpc.mjs";
 import { QUESTION_TITLE, QUESTION_TOOL, normalizeQuestions, normalizeQuestionAnswers, readQuestionDialogPayload } from "./pi-questions.mjs";
-import { adaptPiToolResult, toolArguments } from "./pi-tool-results.mjs";
+import { adaptCodemodeDetails, adaptPiToolResult, toolArguments } from "./pi-tool-results.mjs";
 
 // The existing web transcript renderer understands this normalized tool row.
 const QUESTION_ROW = "request_user_input";
@@ -47,6 +47,8 @@ export class PiSession {
     this.turn = turn;
     turn.tools = new Map();
     turn.toolInputs = new Map();
+    turn.codemodeChildren = new Map();
+    turn.codemodeUpdateTimers = new Map();
     turn.blocks = new Map();
     try {
       if (turn.modelId && turn.modelId !== this.modelId) this.onModel(piModelId(await this.setModel(turn.modelId)));
@@ -79,6 +81,8 @@ export class PiSession {
   finish({ cancelled = false, error } = {}) {
     const turn = this.turn;
     if (!turn) return;
+    for (const timer of turn.codemodeUpdateTimers?.values() ?? []) clearTimeout(timer);
+    turn.codemodeUpdateTimers?.clear();
     this.turn = null;
     for (const id of this.inputs.keys()) this.settleInput(id);
     this.publish(error ? { type: "turn_error", turnId: turn.turnId, error } :
@@ -160,7 +164,7 @@ export class PiSession {
     if (method === "input" && e.title === QUESTION_TITLE) {
       try {
         const payload = readQuestionDialogPayload(e.placeholder);
-        const row = turn.tools.get(payload.toolCallId);
+        const row = turn.tools.get(payload.toolCallId) ?? turn.codemodeChildren?.get(payload.toolCallId);
         if (!row || row.tool !== QUESTION_ROW || row.status !== "inProgress") { cancel(); return; }
         questions = payload.questions;
         method = "structured";
@@ -212,11 +216,36 @@ export class PiSession {
     } else if (e.type === "message_end" && e.message?.role === "user") {
       item({ kind: "userMessage", itemId: randomUUID(), status: "completed", text: piText(e.message.content) });
     } else if (typeof e.toolCallId === "string" && ["tool_execution_start", "tool_execution_update", "tool_execution_end"].includes(e.type)) {
+      const done = e.type === "tool_execution_end";
+      // Nested tool calls made from a codemode script arrive with parentToolCallId.
+      // Fold them into the parent codemode card instead of emitting duplicate
+      // top-level transcript rows, while still harvesting verified file/diff metadata.
+      if (typeof e.parentToolCallId === "string" && turn.tools.get(e.parentToolCallId)?.tool === "codemode") {
+        const previousChild = turn.codemodeChildren.get(e.toolCallId);
+        const childName = e.toolName ?? previousChild?.tool ?? "tool";
+        const childQuestion = childName === QUESTION_TOOL || previousChild?.tool === QUESTION_ROW;
+        if (!done && e.args !== undefined && ["read", "write", "edit"].includes(childName)) turn.toolInputs.set(e.toolCallId, e.args);
+        const childInput = e.args ?? turn.toolInputs.get(e.toolCallId);
+        if (done) turn.toolInputs.delete(e.toolCallId);
+        const childResult = done ? e.result : e.partialResult;
+        const childText = piText(childResult?.content);
+        const childAdapted = done && e.isError === false ? adaptPiToolResult(childName, childInput, childResult, childText) : {};
+        const childStatus = done ? (e.isError ? "failed" : "completed") : "inProgress";
+        turn.codemodeChildren.set(e.toolCallId, {
+          parentId: e.parentToolCallId,
+          tool: childAdapted.tool ?? (childQuestion ? QUESTION_ROW : childName),
+          status: childStatus,
+          ...(childAdapted.writtenFile ? { writtenFile: childAdapted.writtenFile } : previousChild?.writtenFile ? { writtenFile: previousChild.writtenFile } : {}),
+          ...(childAdapted.patch?.summary ? { patchSummary: childAdapted.patch.summary } : previousChild?.patchSummary ? { patchSummary: previousChild.patchSummary } : {}),
+          ...(done && childText ? { outputPreview: childText.slice(0, 1000) } : previousChild?.outputPreview ? { outputPreview: previousChild.outputPreview } : {}),
+        });
+        return;
+      }
       const previous = turn.tools.get(e.toolCallId);
       const itemId = previous?.itemId ?? randomUUID();
       const name = e.toolName ?? previous?.tool;
       const question = name === QUESTION_TOOL || previous?.tool === QUESTION_ROW;
-      const done = e.type === "tool_execution_end";
+      const codemode = name === "codemode" || previous?.tool === "codemode";
       if (!done && e.args !== undefined && ["read", "write", "edit"].includes(name)) turn.toolInputs.set(e.toolCallId, e.args);
       const input = e.args ?? turn.toolInputs.get(e.toolCallId);
       if (done) turn.toolInputs.delete(e.toolCallId);
@@ -228,6 +257,11 @@ export class PiSession {
       const result = done ? e.result : e.partialResult;
       const text = piText(result?.content);
       const adapted = done && e.isError === false ? adaptPiToolResult(name, input, result, text) : {};
+      const codemodeData = codemode
+        ? (result?.details || result?.usage || done
+            ? adaptCodemodeDetails(result?.details, result?.usage, turn.codemodeChildren)
+            : previous?.codemode)
+        : undefined;
       const output = adapted.output ?? text;
       const status = done ? (e.isError ? "failed" : "completed") : "inProgress";
       const limit = question ? 65536 : 4000; // keep bounded answer JSON intact for the rich tool row
@@ -238,6 +272,7 @@ export class PiSession {
         visibleOutput: output.slice(0, end > 0 ? end : limit),
         ...(adapted.writtenFile && { writtenFile: adapted.writtenFile }),
         ...(adapted.truncated ? { truncated: true } : {}),
+        ...(codemodeData ? { codemode: codemodeData } : {}),
       };
       if (done && clipped) {
         const outputRef = this.saveOutput(itemId, output);
@@ -252,6 +287,24 @@ export class PiSession {
         }
       }
       turn.tools.set(e.toolCallId, toolRow);
+      if (codemode && e.type === "tool_execution_update") {
+        // Coalesce bursts of parallel sub-call updates while keeping live status responsive.
+        if (!turn.codemodeUpdateTimers.has(e.toolCallId)) {
+          const timer = setTimeout(() => {
+            turn.codemodeUpdateTimers.delete(e.toolCallId);
+            if (this.turn !== turn) return;
+            const latest = turn.tools.get(e.toolCallId);
+            if (latest && latest.status === "inProgress") item(latest);
+          }, 80);
+          timer.unref?.();
+          turn.codemodeUpdateTimers.set(e.toolCallId, timer);
+        }
+        return;
+      }
+      if (codemode && done) {
+        const pendingTimer = turn.codemodeUpdateTimers.get(e.toolCallId);
+        if (pendingTimer) { clearTimeout(pendingTimer); turn.codemodeUpdateTimers.delete(e.toolCallId); }
+      }
       item(toolRow);
     }
   }

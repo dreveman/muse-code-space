@@ -32,6 +32,23 @@ test("Pi writes own files only with pilot confirmation inside the session worksp
   assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify({ ...pi, writtenFile: undefined })), root), null);
   assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify({ ...pi, writtenFile: { path: "../elsewhere", byteLen: 3 } })), root), null);
   assert.equal(confirmedWritePath(parseToolDetails(JSON.stringify({ ...pi, status: "failed" })), root), null);
+
+  const cmRow = {
+    toolDetails: JSON.stringify({
+      tool: "codemode",
+      status: "completed",
+      args: '{"code":"await tools.write(...)"}',
+      output: "done",
+      codemode: {
+        calls: [
+          { id: "c/1", kind: "tool", name: "write", status: "ok", durationMs: 5, argsSummary: "gen/a.ts", rawArgs: null, model: null, costUsd: null, error: null, writtenFile: { path: `${root}/gen/a.ts`, byteLen: 42 } },
+          { id: "c/2", kind: "tool", name: "write", status: "error", durationMs: 5, argsSummary: "gen/fail.ts", rawArgs: null, model: null, costUsd: null, error: "denied", writtenFile: { path: `${root}/gen/fail.ts`, byteLen: 10 } },
+          { id: "c/3", kind: "tool", name: "write", status: "ok", durationMs: 5, argsSummary: "../escape.ts", rawArgs: null, model: null, costUsd: null, error: null, writtenFile: { path: "../escape.ts", byteLen: 10 } },
+        ],
+      },
+    }),
+  };
+  assert.deepEqual(ownedArtifactPaths([cmRow], root, parseToolDetails), ["gen/a.ts"]);
 });
 
 test("durable tool rows dedupe newest writes and never infer ownership from reads or edits", () => {

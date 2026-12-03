@@ -23,6 +23,20 @@ test("tool revisions keep verbatim arguments and visible output alongside the co
   assert.equal(olderJson.patchRef, null);
   assert.equal(parseToolDetails(null), null);
   assert.equal(parseToolDetails("bad json"), null);
+
+  const cm = toolDetailsFromItem({
+    ...item,
+    tool: "codemode",
+    args: JSON.stringify({ code: "return 1;" }),
+    codemode: {
+      calls: [
+        { id: "c/1", kind: "tool", name: "read", status: "ok", durationMs: 10, argsSummary: "a.txt", rawArgs: '{"path":"a.txt"}', model: null, costUsd: null, error: null },
+        { id: "c/2", kind: "classify", name: "models.classify", status: "ok", durationMs: 320, argsSummary: null, rawArgs: "openai/gpt-6-luna", model: "openai/gpt-6-luna", costUsd: 0.00002, error: null },
+      ],
+      usage: { input: 120, output: 0, totalTokens: 120, costUsd: 0.00002 },
+    },
+  });
+  assert.deepEqual(parseToolDetails(JSON.stringify(cm)), cm);
 });
 
 test("tool details migration leaves legacy rows null and full reads use DB-stored refs", () => {

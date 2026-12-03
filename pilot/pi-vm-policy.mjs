@@ -51,7 +51,7 @@ export function vmProviderForModel(policy, model) {
 
 export function vmPiArgs(agentDir, { companion = false } = {}) {
   return ["--agent-dir", agentDir, "--no-extensions", "--no-skills", "--no-prompt-templates",
-    ...(companion ? ["-e", "builtin:mcp"] : [])];
+    ...(companion ? ["-e", "builtin:mcp", "-e", "builtin:codemode"] : [])];
 }
 
 export function verifyVmCredential(name) {

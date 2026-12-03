@@ -61,6 +61,16 @@ start Muse or a model credential relay.
   results use the search view when that tool is available.
 - The companion's `write_todos` tool adds a checklist snapshot to the
   transcript. It does not launch or track subagents.
+- Companions launch with Pi's `codemode` tool enabled by default (`--tools +codemode`,
+  plus `-e builtin:codemode` in VM mode). Nested tool and classifier model
+  calls made inside a `codemode` script are folded into the parent `codemode`
+  transcript entry rather than duplicated as top-level tool rows. On a Muse
+  VM, `models.classify()` and `models.generateImages()` only see providers
+  keyed to Pi's built-in provider IDs (`openai`, `openrouter`, `typesafe`);
+  adding minimal `apiKey` entries for those owner-connected credentials in
+  the managed `models.json` unlocks them for `codemode` while keeping chat
+  models restricted to `vm-*` policy entries (see
+  [the VM installation guide](INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md#optional-decision-classifier-and-image-models-for-codemode)).
 - A file tab reads the current workspace file, not historical tool output.
   Both file reads and paginated tool output stay scoped to their session.
 

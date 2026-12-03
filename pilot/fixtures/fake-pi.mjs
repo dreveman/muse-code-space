@@ -27,6 +27,8 @@ const models = vm ? [
   { provider: "provider-two", id: "shared/name", name: "Two" },
 ];
 const dir = value("--session-dir");
+if (dir && value("--tools") !== "+codemode") throw new Error("Companion session must enable codemode by default");
+if (vm && dir && !process.argv.includes("builtin:codemode")) throw new Error("VM companion missing builtin:codemode");
 const file = dir && join(dir, "fake.json");
 let model = models.find((m) => `${m.provider}/${m.id}` === value("--model")) ?? models[1], name, history = [];
 let finishTurn;
@@ -62,6 +64,31 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (message === "use tools") {
         send({ type: "tool_execution_start", toolCallId: "call", toolName: "read", args: { path: "sample.txt" } });
         send({ type: "tool_execution_end", toolCallId: "call", toolName: "read", result: { content: [{ type: "text", text: "a".repeat(5000) }] } });
+      }
+      if (message === "run codemode") {
+        const cmId = "cm-1";
+        const script = "const a = await tools.read({ path: 'a.txt' });\nawait tools.write({ path: 'out.txt', content: 'hi\\n' });\nreturn 'classified';";
+        send({ type: "tool_execution_start", toolCallId: cmId, toolName: "codemode", args: { code: script } });
+        send({ type: "tool_execution_start", toolCallId: `${cmId}/1`, toolName: "read", args: { path: "a.txt" }, parentToolCallId: cmId });
+        send({ type: "tool_execution_end", toolCallId: `${cmId}/1`, toolName: "read", parentToolCallId: cmId, isError: false,
+          result: { content: [{ type: "text", text: "alpha\n" }], structuredContent: "alpha\n" } });
+        send({ type: "tool_execution_start", toolCallId: `${cmId}/2`, toolName: "write", args: { path: "out.txt", content: "hi\n" }, parentToolCallId: cmId });
+        send({ type: "tool_execution_end", toolCallId: `${cmId}/2`, toolName: "write", parentToolCallId: cmId, isError: false,
+          result: { content: [{ type: "text", text: "Successfully wrote to out.txt" }] } });
+        const calls = [
+          { id: `${cmId}/1`, name: "read", args: JSON.stringify({ path: "a.txt" }), status: "ok", durationMs: 12 },
+          { id: `${cmId}/2`, name: "write", args: JSON.stringify({ path: "out.txt", content: "hi\n" }), status: "ok", durationMs: 9 },
+          { id: `${cmId}/models.classify/1`, name: "models.classify", args: "openai/gpt-6-luna", status: "ok", durationMs: 420, cost: 0.000017 },
+          { id: `${cmId}/models.classify/2`, name: "models.classify", args: "typesafe/jev-latest", status: "error", durationMs: 45, error: "403 forbidden" },
+        ];
+        send({ type: "tool_execution_update", toolCallId: cmId, toolName: "codemode", args: { code: script },
+          partialResult: { content: [], details: { calls: calls.slice(0, 3) } } });
+        send({ type: "tool_execution_end", toolCallId: cmId, toolName: "codemode", isError: false,
+          result: {
+            content: [{ type: "text", text: "Script completed\nWall time 0.5 seconds\nOutput:\nclassified" }],
+            details: { calls },
+            usage: { input: 170, output: 0, totalTokens: 170, cost: { total: 0.000017 } },
+          } });
       }
       send({ type: "message_end", message: { role: "assistant", content: [{ type: "text", text }], stopReason: "stop" } });
       send({ type: "agent_end", willRetry: false });

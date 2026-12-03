@@ -326,7 +326,7 @@ async function openSession(id, meta) {
   const token = randomUUID();
   const session = new PiSession({
     sessionId: id, bin: PI_BIN, cwd: meta.workspaceRoot,
-    args: ["--mode", "rpc", "--no-approve", "--session-dir", sessionDir, "--session-id", id,
+    args: ["--mode", "rpc", "--no-approve", "--tools", "+codemode", "--session-dir", sessionDir, "--session-id", id,
       ...(vm ? [...vmPiArgs(vm.agentDir, { companion: true }), "--model", meta.modelId] : []), "-e", COMPANION_EXTENSION],
     ...(vm && { authorizeModel: (model) => authorizeVmModel(vm.agentDir, model) }),
     env: piEnv({ CODE_SPACE_COMPANION_MCP_URL: "http://127.0.0.1:" + PORT + "/mcp/" + token }),

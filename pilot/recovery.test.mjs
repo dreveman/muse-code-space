@@ -130,6 +130,23 @@ test("Pi pilot: catalog, durable turns, queue, controls, and clean Muse state bo
   const tool = queuedResult.events.find((e) => e.item?.outputRef).item;
   assert.equal((await api(`${path}/tools/output`, { itemId: tool.itemId, outputRef: tool.outputRef.id, offsetBytes: 0 })).content, "a".repeat(5000));
 
+  const cmTurn = await api(`${path}/turns`, { text: "run codemode" });
+  const cmDone = await terminal(cmTurn.turnId);
+  const cmRows = cmDone.events.filter((e) => e.item?.turnId === cmTurn.turnId && e.item.kind === "toolCall");
+  assert.ok(cmRows.length > 0 && cmRows.every((e) => e.item.tool === "codemode"), "nested codemode tool calls are folded into parent codemode row");
+  const cmFinal = cmRows.filter((e) => e.item.status === "completed").at(-1).item;
+  assert.equal(cmFinal.codemode.calls.length, 4);
+  assert.deepEqual(cmFinal.codemode.calls.map((c) => [c.kind, c.name, c.model, c.status]), [
+    ["tool", "read", null, "ok"],
+    ["tool", "write", null, "ok"],
+    ["classify", "models.classify", "openai/gpt-6-luna", "ok"],
+    ["classify", "models.classify", "typesafe/jev-latest", "error"],
+  ]);
+  assert.deepEqual(cmFinal.codemode.calls[1].writtenFile, { path: "out.txt", byteLen: 3 });
+  assert.equal(cmFinal.codemode.calls[2].costUsd, 0.000017);
+  assert.equal(cmFinal.codemode.calls[3].error, "403 forbidden");
+  assert.equal(cmFinal.codemode.usage.totalTokens, 170);
+
   const rich = await api(`${path}/turns`, { text: "ask rich" });
   const richPending = await waitFor(async () => (await api(`${path}/user-inputs`)).inputs[0], "rich questions");
   assert.equal(richPending.turnId, rich.turnId);

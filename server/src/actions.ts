@@ -138,6 +138,33 @@ function parseUserAttachments(raw: string | null): Array<{ name: string; mediaTy
   }
 }
 
+const codemodeCallSchema = z.object({
+  id: z.string(),
+  kind: z.enum(["tool", "classify", "image"]),
+  name: z.string(),
+  status: z.enum(["running", "ok", "error", "cancelled"]),
+  durationMs: z.number().int().nonnegative().nullable(),
+  argsSummary: z.string().nullable(),
+  rawArgs: z.string().nullable(),
+  model: z.string().nullable(),
+  costUsd: z.number().nonnegative().nullable(),
+  error: z.string().nullable(),
+  writtenFile: z.object({ path: z.string(), byteLen: z.number().int().nonnegative() }).optional(),
+  patchSummary: z.object({ files: z.number().int().nonnegative(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() }).optional(),
+  outputPreview: z.string().optional(),
+});
+
+const codemodeDetailsSchema = z.object({
+  calls: z.array(codemodeCallSchema),
+  omittedCalls: z.number().int().positive().optional(),
+  usage: z.object({
+    input: z.number().int().nonnegative(),
+    output: z.number().int().nonnegative(),
+    totalTokens: z.number().int().nonnegative(),
+    costUsd: z.number().nonnegative().nullable(),
+  }).optional(),
+});
+
 const eventResponseSchema = z.object({
   id: z.number(),
   kind: eventKindSchema,
@@ -159,6 +186,7 @@ const eventResponseSchema = z.object({
     outputRef: z.object({ id: z.string(), byteLen: z.number().int().nonnegative(), availability: z.string(), mediaType: z.string().nullable(), kind: z.string().nullable() }).nullable(),
     patchRef: z.object({ id: z.string(), byteLen: z.number().int().nonnegative(), availability: z.string(), mediaType: z.string().nullable(), kind: z.string().nullable() }).nullable(),
     patchSummary: z.object({ files: z.number().int().nonnegative(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() }).nullable(),
+    codemode: codemodeDetailsSchema.optional(),
   }).nullable(),
   attachments: z.array(userAttachmentResponseSchema).optional(),
 });
@@ -245,6 +273,7 @@ const pilotPollResponseSchema = z.object({
         mediaType: z.string().optional(), kind: z.string().optional(),
       }).optional(),
       patchSummary: z.object({ files: z.number().int().nonnegative(), added: z.number().int().nonnegative(), removed: z.number().int().nonnegative() }).optional(),
+      codemode: codemodeDetailsSchema.optional(),
     }).optional(),
     error: z.unknown().optional(),
     outcome: z.unknown().optional(),

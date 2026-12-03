@@ -89,6 +89,8 @@ import { ToolFileView } from "./RenderedToolFile";
 import { ToolImageView } from "./RenderedToolImage";
 import { ToolTodosView } from "./RenderedToolTodos";
 import { ToolUserInputView } from "./RenderedToolUserInput";
+import { ToolCodemodeView } from "./RenderedToolCodemode";
+import { codemodePreviewForTool } from "./codemodePresentation";
 import { ToolSearchView } from "./ToolSearchView";
 import { searchPreviewForTool } from "./searchOutput";
 import { parseAgentListOutput, type AgentListOutput } from "./agentListOutput";
@@ -758,6 +760,7 @@ const ToolEvent = memo(function ToolEvent({ sessionId, workspaceRoot, eventId, t
   const skillPreview = presentation.view === "skill" && !showRawToolOutput ? skillPreviewForTool(displayDetails) : null;
   const todosPreview = presentation.view === "todos" && !showRawToolOutput ? todosPreviewForTool(displayDetails) : null;
   const userInputPreview = presentation.view === "user-input" && !showRawToolOutput ? userInputPreviewForTool(displayDetails) : null;
+  const codemodePreview = presentation.view === "codemode" && !showRawToolOutput ? codemodePreviewForTool(displayDetails) : null;
   const skillBody = skillPreview ? (showAll ? skillPreview.body : skillPreview.body.split("\n").slice(0, TOOL_PREVIEW_LINES).join("\n")) : null;
   const searchPreview = presentation.view === "search" && !showRawToolOutput ? searchPreviewForTool(displayDetails) : null;
   const agentList = presentation.view === "agent-list" && !showRawToolOutput ? parseAgentListOutput(fullOutput ?? details?.output ?? null) : null;
@@ -927,6 +930,8 @@ const ToolEvent = memo(function ToolEvent({ sessionId, workspaceRoot, eventId, t
         )}
         {running ? (
           <span className="working-spinner tool-run-spinner" aria-hidden="true" />
+        ) : presentation.metric && presentation.showDuration && elapsed !== null ? (
+          <span className="tool-duration" title="Calls and run time">{presentation.metric} · {formatToolDuration(elapsed, false)}</span>
         ) : presentation.metric ? (
           <span className="tool-file-metric" title="File length">{presentation.metric}</span>
         ) : presentation.showDuration && elapsed !== null ? (
@@ -939,6 +944,19 @@ const ToolEvent = memo(function ToolEvent({ sessionId, workspaceRoot, eventId, t
           {imagePreview && <ToolImageView sessionId={sessionId} preview={imagePreview} workspaceRoot={workspaceRoot} onOpenFile={onOpenFile} onAnnotateImage={annotateImage} />}
           {todosPreview && <ToolTodosView preview={todosPreview} />}
           {userInputPreview && <ToolUserInputView preview={userInputPreview} />}
+          {codemodePreview && (
+            <ToolCodemodeView
+              preview={codemodePreview}
+              workspaceRoot={workspaceRoot}
+              failureReason={displayDetails?.failureReason ?? null}
+              showAllOutput={showAll}
+              needsStoredOutput={needsStoredOutput}
+              loadingFull={loadingFull}
+              fullError={fullError}
+              onToggleOutput={() => showAll ? setShowAll(false) : void showEverything()}
+              onOpenFile={onOpenFile}
+            />
+          )}
           {skillPreview && skillBody !== null && (
             <div className="tool-skill">
               <div className="tool-diff-caption">
@@ -971,7 +989,7 @@ const ToolEvent = memo(function ToolEvent({ sessionId, workspaceRoot, eventId, t
               {patchError && <p className="tool-output-error" role="alert">{patchError} <button type="button" className="tool-more" onClick={() => setPatchError(null)}>Retry diff</button></p>}
             </>
           )}
-          {(presentation.adapterId !== "edit" || showRawToolOutput || (!diffDoc && !patchAvailable)) && (showRawToolOutput || (!filePreview && !imagePreview && !skillPreview && !todosPreview && !userInputPreview && !searchPreview && !agentList)) && (
+          {(presentation.adapterId !== "edit" || showRawToolOutput || (!diffDoc && !patchAvailable)) && (showRawToolOutput || (!filePreview && !imagePreview && !skillPreview && !todosPreview && !userInputPreview && !searchPreview && !agentList && !codemodePreview)) && (
             presentation.view === "command" && !showRawToolOutput && presentation.command !== null ? (
               <pre className="tool-command">{presentation.command}</pre>
             ) : isFormattedOutputOnlyTool && !showRawToolOutput ? (
