@@ -4,9 +4,8 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { QUESTION_TOOL, QUESTION_TITLE, questionDialogPayload } from "../pi-questions.mjs";
 
-if (process.env.META_PI_CALLER === "agentcloud" || process.env.META_PI_AGENTCLOUD_INTERACTION ||
-    process.env.META_PI_AGENTCLOUD_SESSION_TOOLS || process.env.META_PI_AGENTCLOUD_RESUME || process.env.AGENT_SESSION_ID) {
-  throw new Error("Parent Agentcloud configuration leaked into a Pi worker");
+if (process.env.BUN_BE_BUN) {
+  throw new Error("BUN_BE_BUN leaked into a Pi worker");
 }
 
 const richQuestions = [

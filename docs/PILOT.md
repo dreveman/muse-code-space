@@ -14,7 +14,7 @@ start Muse or a model credential relay.
   `MUSE_CODE_SPACE_PILOT_STATE_DIR`, and `MUSE_CODE_SPACE_WORKSPACES`.
 - Muse VM deployment: follow [the VM installation guide](INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md).
   `pilot/install.sh [--runtime=DIR] [--no-enable] [--no-cron]` deploys the
-  pilot in `--vm` mode; install a platform-approved Pi build first. Optional
+  pilot in `--vm` mode; install Pi from upstream (pi.dev) first. Optional
   host-local runtime overrides belong in `pi.env` (mode 0600). Do not use
   the systemd installer for a local extension test. The Pi pilot does not
   stop or remove a previously installed Muse relay.
@@ -24,6 +24,16 @@ start Muse or a model credential relay.
   or eligible credentials, the pilot is healthy with an empty `/models`
   response. App starts are rejected before allocating a workspace. Existing
   companion turns recheck model eligibility before inference.
+- VM credential transport: `pilot/fetch_pi_vm_credential.py` prints a
+  Secure Vault surrogate for one `custom.*` credential. The managed
+  `models.json` references it as the provider's
+  `apiKey: "!python3 …/fetch_pi_vm_credential.py custom.<name>"`, so Pi
+  fetches the surrogate at request time; nothing secret is stored in Pi
+  configuration. `check_pi_vm_credential.py` is the exit-code-only
+  issuance check. The install guide's provider table lists every route
+  this supports (OpenAI, Anthropic, Google's OpenAI-compatible endpoint,
+  and the other allowlisted-API providers) and the ones it cannot
+  (Bedrock/Vertex/Azure IAM, OAuth account providers, `api.meta.ai`).
 
 ## Sessions and models
 

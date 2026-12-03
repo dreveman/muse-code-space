@@ -76,8 +76,7 @@ test("Pi pilot: catalog, durable turns, queue, controls, and clean Muse state bo
     child = spawn(process.execPath, [join(here, "pilot.mjs")], { env: { ...process.env, HOME: tmp,
       MUSE_CODE_SPACE_PI_BIN: bin, MUSE_CODE_SPACE_PILOT_PORT: String(port),
       MUSE_CODE_SPACE_PILOT_STATE_DIR: state, MUSE_CODE_SPACE_WORKSPACES: workspaces,
-      MUSE_CODE_SPACE_GITHUB_BROKER_URL: "disconnected", META_PI_CALLER: "agentcloud", AGENT_SESSION_ID: "parent",
-      META_PI_AGENTCLOUD_INTERACTION: "parent", META_PI_AGENTCLOUD_SESSION_TOOLS: "parent", META_PI_AGENTCLOUD_RESUME: "1",
+      MUSE_CODE_SPACE_GITHUB_BROKER_URL: "disconnected", BUN_BE_BUN: "1",
     }, stdio: ["ignore", "pipe", "pipe"] });
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { logs += chunk; });
     await waitFor(async () => {

@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,6 +8,7 @@ import { spawnSync } from "node:child_process";
 const source = readFileSync(new URL("./install.sh", import.meta.url), "utf8");
 
 test("VM installer deploys the file viewer dependency while preserving pilot state", () => {
+  assert.ok((statSync(new URL("./install.sh", import.meta.url)).mode & 0o111) !== 0, "pilot/install.sh must remain executable");
   assert.ok(source.includes('"$REPO_DIR"/*.mjs'), "installer deploys pilot modules by glob");
   assert.ok(source.includes('mkdir -p "$RUNTIME/state"'));
   assert.ok(source.includes('RUNTIME="${HOME}/workspace/muse-code-space-pilot"'));
@@ -68,6 +69,7 @@ test("install generates broker session files and leaves ~/.gitconfig byte-identi
   assert.ok(!gitconfig.includes("ghp_") && !gitconfig.includes("github_pat_"), "no real token shape in the gitconfig");
   const hosts = readFileSync(join(runtime, "gh-config", "hosts.yml"), "utf8");
   assert.ok(hosts.includes("api_host: 127.0.0.1:") && hosts.includes("oauth_token: broker-provided-sentinel"));
+  assert.ok(existsSync(join(runtime, "check_pi_vm_credential.py")) && existsSync(join(runtime, "fetch_pi_vm_credential.py")), "VM credential helpers installed");
   assert.ok(existsSync(join(runtime, "github-broker-cert.pem")) && existsSync(join(runtime, "github_broker.py")));
   assert.ok(existsSync(join(runtime, "setup_github_broker.py")) && existsSync(join(runtime, "setup-github-broker")), "setup script installed");
   const profile = readFileSync(join(home, ".profile"), "utf8");

@@ -26,7 +26,7 @@ command -v node >/dev/null || fail "node not found"
 command -v git >/dev/null || fail "git not found (agents and the repo picker clone with it)"
 command -v python3 >/dev/null || fail "python3 not found"
 command -v curl >/dev/null || fail "curl not found"
-PI_BIN="$(command -v "${MUSE_CODE_SPACE_PI_BIN:-pi}")" || fail "Pi not found; provision a platform-approved Pi build or set MUSE_CODE_SPACE_PI_BIN"
+PI_BIN="$(command -v "${MUSE_CODE_SPACE_PI_BIN:-pi}")" || fail "Pi not found; install Pi from pi.dev or set MUSE_CODE_SPACE_PI_BIN"
 [ -x "$PI_BIN" ] || fail "Pi is not executable: $PI_BIN"
 PILOT_PORT="${MUSE_CODE_SPACE_PILOT_PORT:-18791}"
 BROKER_PORT="${MUSE_CODE_SPACE_GITHUB_BROKER_PORT:-443}"
@@ -80,7 +80,7 @@ for path in "$REPO_DIR"/*.mjs; do
   cp "$path" "$RUNTIME/$f" || fail "copy $f"
 done
 shopt -u nullglob
-for f in pty_bridge.py pi-companion.ts check_pi_vm_credential.py github_broker.py setup_github_broker.py watchdog.sh; do
+for f in pty_bridge.py pi-companion.ts check_pi_vm_credential.py fetch_pi_vm_credential.py github_broker.py setup_github_broker.py watchdog.sh; do
   cp "$REPO_DIR/$f" "$RUNTIME/$f" || fail "copy $f"
 done
 cp "$REPO_DIR/../server/src/assistantAvatar.mjs" "$RUNTIME/assistant-avatar.mjs" || fail "copy shared avatar validator"
