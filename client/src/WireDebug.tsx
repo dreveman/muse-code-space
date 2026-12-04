@@ -5,6 +5,10 @@ import { api } from "./api";
 import { applyUiTheme, loadUiTheme, type ColorMode, type UiTheme } from "./colorMode";
 import { loadDeviceQuirksMode, saveDeviceQuirksMode, type DeviceQuirksMode } from "./deviceQuirks";
 import { RelayDebugPanel } from "./RelayDebug";
+import { ModelProviderSetupDialog } from "./ModelProviderSetup";
+import type { CatalogModel } from "./modelLabel";
+import { ProviderIcon } from "./ProviderIcons";
+import { connectedProvidersFromModels } from "./providerSetup";
 import {
   DISMISSED_ITEMS_EVENT,
   getDismissedUiItems,
@@ -170,6 +174,7 @@ export function SessionMenu({
   onColorModeChange,
   showRawToolOutput,
   onToggleRawToolOutput,
+  models,
   splitViewOptions,
   onSelectSplitSession,
 }: {
@@ -178,12 +183,14 @@ export function SessionMenu({
   onColorModeChange: (mode: ColorMode) => void;
   showRawToolOutput: boolean;
   onToggleRawToolOutput: () => void;
+  models?: readonly CatalogModel[];
   splitViewOptions?: SplitViewOption[];
   onSelectSplitSession?: (targetSessionId: string | null) => void;
 }) {
   const [panelVisible, setPanelVisible] = useState(false);
   const [relayVisible, setRelayVisible] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [providerSetupOpen, setProviderSetupOpen] = useState(false);
   const [uiTheme, setUiTheme] = useState<UiTheme>(loadUiTheme);
   const [quirksMode, setQuirksMode] = useState<DeviceQuirksMode>(loadDeviceQuirksMode);
   const [dismissedItems, setDismissedItems] = useState<DismissibleUiItemMeta[]>(getDismissedUiItems);
@@ -209,6 +216,7 @@ export function SessionMenu({
 
   const entries: WireEntry[] = wireQuery.data?.ok === true ? wireQuery.data.entries : [];
   const readError = wireQuery.data?.ok === false ? wireQuery.data.error : null;
+  const connectedProviders = connectedProvidersFromModels(models);
   const showPopover = menuOpen || panelVisible || relayVisible;
 
   // Wire entries arrive oldest first. Follow the bottom when the log opens
@@ -351,6 +359,48 @@ export function SessionMenu({
               </details>
             </>
           )}
+          <div className="session-menu-separator" role="separator" />
+          <details className="session-menu-section" role="group" aria-label="Model providers">
+            <summary className="session-menu-heading">
+              <span>Model providers</span>
+              <span className="session-menu-chevron" aria-hidden="true">›</span>
+            </summary>
+            {connectedProviders === undefined ? (
+              <div className="wire-settings-empty-hint">
+                Checking connected providers…
+              </div>
+            ) : connectedProviders.length > 0 ? (
+              connectedProviders.map((provider) => (
+                <div key={`provider-${provider.id}`} className="wire-settings-provider-row" role="menuitem">
+                  <span className="wire-settings-provider-main">
+                    <span className="wire-settings-provider-icon">
+                      <ProviderIcon providerId={provider.id} size={16} />
+                    </span>
+                    <span className="wire-settings-item-copy">
+                      <span className="wire-settings-item-label">{provider.name}</span>
+                      <span className="wire-settings-item-description">
+                        {provider.modelCount === 1 ? "1 model available" : `${provider.modelCount} models available`}
+                      </span>
+                    </span>
+                  </span>
+                  <span className="wire-settings-provider-status" aria-label="Connected">Connected</span>
+                </div>
+              ))
+            ) : (
+              <div className="wire-settings-empty-hint">
+                No providers connected yet.
+              </div>
+            )}
+            <ActionMenuItem
+              action={{
+                key: "connect-new-provider",
+                label: "Connect new provider",
+                description: "Open API accounts and copy setup prompts",
+                onActivate: () => setProviderSetupOpen(true),
+              }}
+              onDone={() => setMenuOpen(false)}
+            />
+          </details>
           {dismissedItems.length > 0 && (
             <>
               <div className="session-menu-separator" role="separator" />
@@ -512,6 +562,10 @@ export function SessionMenu({
         {(panelVisible || relayVisible) && <span className="wire-settings-active-dot" aria-label="Debug log visible" />}
       </button>
       {popovers}
+      {providerSetupOpen && <ModelProviderSetupDialog onClose={() => {
+        setProviderSetupOpen(false);
+        triggerRef.current?.focus();
+      }} />}
     </div>
   );
 }

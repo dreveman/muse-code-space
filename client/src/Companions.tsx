@@ -382,7 +382,7 @@ const CompanionCard = memo(function CompanionCard({
         </header>
       </div>
       <div className="companion-card-access">
-        <CompanionAccessNotice access={access} modelName={displayModelLabel(companion.model.preferredId, models)} compact />
+        <CompanionAccessNotice access={access} modelId={companion.model.preferredId} modelName={displayModelLabel(companion.model.preferredId, models)} compact />
         {(access.status === "ready" || isExpanded) && <p className="companion-phone-description">{companion.description}</p>}
       </div>
       <CompanionAccomplishmentsRow statistics={statistics} expanded={accomplishmentsOpen}

@@ -5,7 +5,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 
 // Backdrop + panel: Escape or a click outside cancels (unless busy), and the
 // element marked data-autofocus gets focus once, when the dialog opens.
-function DialogShell({ role = "dialog", labelledBy, describedBy, busy, onCancel, children }: {
+export function DialogShell({ role = "dialog", labelledBy, describedBy, busy, onCancel, children }: {
   role?: "dialog" | "alertdialog";
   labelledBy: string;
   describedBy?: string;

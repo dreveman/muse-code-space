@@ -1,4 +1,7 @@
+import { useState } from "react";
 import type { CompanionModelAccess } from "../../server/src/companionModels";
+import { ModelProviderSetupDialog, ProviderSetupActions } from "./ModelProviderSetup";
+import { providerForModel } from "./providerSetup";
 
 export function CompanionLock() {
   return <svg className="companion-lock" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" aria-hidden="true">
@@ -7,9 +10,27 @@ export function CompanionLock() {
   </svg>;
 }
 
-export function CompanionAccessNotice({ access, modelName, compact = false }: { access: CompanionModelAccess; modelName: string; compact?: boolean }) {
+export function CompanionAccessNotice({ access, modelId, modelName, compact = false }: {
+  access: CompanionModelAccess;
+  modelId: string;
+  modelName: string;
+  compact?: boolean;
+}) {
+  const [setup, setSetup] = useState<{ trigger: HTMLButtonElement; manualCopy: boolean } | null>(null);
   if (access.status === "ready") return null;
-  return <div className="companion-access-notice" role="status">
-    <span title={modelName}><CompanionLock /> {compact ? "Model unavailable" : "This model is unavailable. Configure its provider or pick another model."}</span>
+  const provider = providerForModel(modelId);
+  return <div className="companion-access-notice">
+    <span role="status" title={modelName}><CompanionLock /> {compact ? "Model unavailable" : "This model is unavailable. Configure its provider or pick another model."}</span>
+    {provider ? (
+      <ProviderSetupActions key={modelId} provider={provider} modelId={modelId}
+        onCopyFailure={(trigger) => setSetup({ trigger, manualCopy: true })} />
+    ) : (
+      <button className="provider-setup-control" type="button" aria-haspopup="dialog"
+        onClick={(event) => setSetup({ trigger: event.currentTarget, manualCopy: false })}>Choose a provider</button>
+    )}
+    {setup && <ModelProviderSetupDialog initialProvider={provider} modelId={modelId} showManualCopy={setup.manualCopy} onClose={() => {
+      setSetup(null);
+      setup.trigger.focus();
+    }} />}
   </div>;
 }

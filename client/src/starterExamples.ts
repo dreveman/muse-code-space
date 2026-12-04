@@ -8,6 +8,7 @@ export type DismissibleUiItemId =
   | "companions"
   | "spotify"
   | "tips"
+  | "providers"
   | "add-companion";
 
 export type DismissibleUiItemMeta = {
@@ -43,6 +44,12 @@ export const DISMISSIBLE_UI_ITEMS: readonly DismissibleUiItemMeta[] = [
     description: "Show the Code Space tips card on the welcome card",
   },
   {
+    id: "providers",
+    storageKey: "muse-code-space:welcome-providers-dismissed",
+    label: "Model providers card",
+    description: "Show the model provider setup card on the welcome card",
+  },
+  {
     id: "add-companion",
     storageKey: "muse-code-space:hide-add-companion",
     label: "Add companion button",
@@ -51,6 +58,28 @@ export const DISMISSIBLE_UI_ITEMS: readonly DismissibleUiItemMeta[] = [
 ] as const;
 
 export const DISMISSED_ITEMS_EVENT = "muse-code-space:dismissed-items";
+export const PROVIDERS_AUTO_DISMISSED_KEY = "muse-code-space:welcome-providers-auto-dismissed";
+
+export function hasAutoDismissedProvidersCard(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.localStorage.getItem(PROVIDERS_AUTO_DISMISSED_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+export function autoDismissProvidersCardOnce(): boolean {
+  if (typeof window === "undefined" || hasAutoDismissedProvidersCard()) return false;
+  try {
+    window.localStorage.setItem(PROVIDERS_AUTO_DISMISSED_KEY, "1");
+  } catch { /* ignore */ }
+  if (!isUiItemDismissed("providers")) {
+    setUiItemDismissed("providers", true);
+    return true;
+  }
+  return false;
+}
 
 export function isUiItemDismissed(id: DismissibleUiItemId): boolean {
   const meta = DISMISSIBLE_UI_ITEMS.find((item) => item.id === id);

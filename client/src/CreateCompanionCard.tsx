@@ -181,7 +181,7 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
       {nameError && <p className="confirm-dialog-error" role="alert">{nameError}</p>}
 
       <div className="companion-card-access">
-        <CompanionAccessNotice access={access} modelName={displayModelLabel(modelId, models)} compact />
+        <CompanionAccessNotice access={access} modelId={modelId} modelName={displayModelLabel(modelId, models)} compact />
       </div>
 
       <dl className="companion-stats" aria-label="Working style ratings">

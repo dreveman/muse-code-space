@@ -1,15 +1,21 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
+import { companionModelAccess } from "../../server/src/companionModels";
 import { displayAgentName } from "./agentColor";
 import { agentVisualStatus } from "./agentStatus";
 import { api, type ApiResponse } from "./api";
 import { companions, type Companion } from "./Companions";
+import type { CatalogModel } from "./modelLabel";
+import { WelcomeModelProviderCard } from "./ModelProviderSetup";
 import { ExpandButton } from "./MoreCompanionsButton";
+import { connectedProvidersFromModels } from "./providerSetup";
 import { PreviewTabIcon } from "./PreviewPanel";
 import { sessionTaskTitle } from "./sessionList";
 import { SmartLogIcon } from "./SmartLogPanel";
 import { WelcomeSpotifyCard } from "./SpotifyMusic";
 import {
+  autoDismissProvidersCardOnce,
   DISMISSED_ITEMS_EVENT,
+  hasAutoDismissedProvidersCard,
   isUiItemDismissed,
   resolveStarterExamplesForAvailableCompanions,
   setUiItemDismissed,
@@ -376,6 +382,7 @@ const FEATURES = [
 export function HomeWelcomeCard({
   sessions,
   availableCompanions = companions,
+  models,
   userName = null,
   assistantName = null,
   formatTime,
@@ -385,6 +392,7 @@ export function HomeWelcomeCard({
 }: {
   sessions: readonly Session[];
   availableCompanions?: readonly Companion[];
+  models?: readonly CatalogModel[];
   userName?: string | null;
   assistantName?: string | null;
   formatTime: (iso: string) => string;
@@ -400,7 +408,21 @@ export function HomeWelcomeCard({
   const [companionsDismissed, setCompanionsDismissed] = useState<boolean>(() => isUiItemDismissed("companions"));
   const [spotifyDismissed, setSpotifyDismissed] = useState<boolean>(() => isUiItemDismissed("spotify"));
   const [tipsDismissed, setTipsDismissed] = useState<boolean>(() => isUiItemDismissed("tips"));
+  const [providersDismissed, setProvidersDismissed] = useState<boolean>(() => isUiItemDismissed("providers"));
   const [moreOpen, setMoreOpen] = useState(false);
+  const connectedProviders = connectedProvidersFromModels(models);
+  const pendingProvidersAutoDismiss =
+    !providersDismissed &&
+    connectedProviders !== undefined &&
+    connectedProviders.length > 0 &&
+    !hasAutoDismissedProvidersCard();
+
+  useEffect(() => {
+    if (!pendingProvidersAutoDismiss) return;
+    if (autoDismissProvidersCardOnce()) {
+      setProvidersDismissed(true);
+    }
+  }, [pendingProvidersAutoDismiss]);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState<{ width: number; height: number }>(() => ({
     width: typeof window !== "undefined" ? window.innerWidth : 900,
@@ -414,6 +436,7 @@ export function HomeWelcomeCard({
       setCompanionsDismissed(isUiItemDismissed("companions"));
       setSpotifyDismissed(isUiItemDismissed("spotify"));
       setTipsDismissed(isUiItemDismissed("tips"));
+      setProvidersDismissed(isUiItemDismissed("providers"));
     };
     window.addEventListener(DISMISSED_ITEMS_EVENT, syncDismissed);
     return () => window.removeEventListener(DISMISSED_ITEMS_EVENT, syncDismissed);
@@ -438,13 +461,16 @@ export function HomeWelcomeCard({
   const feature = FEATURES[featureIndex] ?? FEATURES[0];
   const Illustration = feature.Illustration;
   const resolvedAssistantName = assistantName?.trim() || "Jolly";
+  const readyCompanions = availableCompanions.filter(
+    (companion) => companionModelAccess(companion, models).status === "ready",
+  );
   const starterExamples = resolveStarterExamplesForAvailableCompanions(
-    availableCompanions,
+    readyCompanions,
     resolvedAssistantName,
   );
   const activeStarter = starterExamples[starterIndex % Math.max(1, starterExamples.length)] ?? starterExamples[0];
   const showStarterShowcase = !examplesDismissed && Boolean(activeStarter);
-  const showCompanionCallout = !showStarterShowcase && !companionsDismissed;
+  const showCompanionCallout = !showStarterShowcase && !companionsDismissed && readyCompanions.length > 0;
 
   const dismissStarterExamples = () => {
     setExamplesDismissed(true);
@@ -461,6 +487,10 @@ export function HomeWelcomeCard({
   const dismissTipsCallout = () => {
     setTipsDismissed(true);
     setUiItemDismissed("tips", true);
+  };
+  const dismissProvidersCallout = () => {
+    setProvidersDismissed(true);
+    setUiItemDismissed("providers", true);
   };
   const teamMembers = ["nova", "poppy", "tilly", "remy", "sage"]
     .map((id) => companions.find((c) => c.id === id))
@@ -629,6 +659,11 @@ export function HomeWelcomeCard({
             <WelcomeSpotifyCard key="spotify" onDismiss={dismissSpotifyCallout} />
           ) : null;
 
+          const showProviderCallout = !providersDismissed && !pendingProvidersAutoDismiss;
+          const providerCardNode = showProviderCallout ? (
+            <WelcomeModelProviderCard key="providers" onDismiss={dismissProvidersCallout} />
+          ) : null;
+
           const tipsCardNode = !tipsDismissed ? (
             <div
               key="tips"
@@ -692,6 +727,9 @@ export function HomeWelcomeCard({
 
           type CardEntry = { id: string; height: number; preferredPane: "left" | "right"; node: ReactNode };
           const entries: CardEntry[] = [];
+          if (providerCardNode) {
+            entries.push({ id: "providers", height: 112, preferredPane: "left", node: providerCardNode });
+          }
           if (starterCardNode) entries.push({ id: "starter", height: 308, preferredPane: "left", node: starterCardNode });
           if (companionCardNode) entries.push({ id: "companions", height: 186, preferredPane: "left", node: companionCardNode });
           // Spotify has higher priority than Tips and stacks under the Example card on desktop
