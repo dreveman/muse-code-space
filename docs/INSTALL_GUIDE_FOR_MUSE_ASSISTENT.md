@@ -135,6 +135,47 @@ For **each** provider the owner chooses:
    `maxTokens`) — a bare `{ "id": ... }` entry leaves Pi with tiny default
    limits and the model loops on truncated replies. Ambient Pi profiles
    and user-installed extensions are not used for VM companions.
+
+   **List the provider's full chat catalog, not just the owner's default
+   pick.** The pilot serves exactly what `models.json` lists: a model
+   omitted here does not exist for the owner, and the companion model
+   picker shows this list verbatim — a provider set up with one model
+   offers that one model forever. Take every chat model from Pi's bundled
+   catalog for the provider: in the installed Pi,
+   `node_modules/@earendil-works/pi-ai/dist/providers/data/<provider>.json`,
+   in the section keyed by the API the route uses. For routes reached
+   through a provider's OpenAI-compatible endpoint (Google, Mistral),
+   take the IDs and metadata from that provider's catalog section even
+   though its key names the native API; the provider block's `api` and
+   `baseUrl` still come from the table above. Put the owner's chosen
+   default **first** — the first entry is the default new companions
+   start with. Leave classifier/decision, image, audio, and embedding
+   entries out of the chat list (classifier and image models are the
+   separate codemode step below). Aggregators with very large catalogs
+   (OpenRouter) are the exception: list a curated set the owner actually
+   wants. Restricting a provider to a subset is fine when the owner asks
+   for it; what must not happen is a one-model list by accident because
+   setup stopped at the default.
+
+   **Do not copy a catalog `contextWindow` blindly — check it against
+   the companion session's real prompt size first.** Pi caps a turn's
+   output at `contextWindow` minus the prompt, so a model whose declared
+   window is below the session's fixed preamble gets an output budget of
+   only a dozen or so tokens and every turn length-loops with truncated
+   tool arguments. Check the current preamble in a pilot session's usage
+   records before trusting any figure here (with the pilot's
+   `--no-context-files` spawn flag it is ~5K tokens; a Dec 2026 install
+   measured ~529K before that flag existed, when Pi still ingested
+   ancestor AGENTS.md files — the incident behind this warning). The
+   remaining trap: a catalog figure can be a pricing-tier boundary, not
+   the served window — Pi 1.8.0 lists 272000 for the whole GPT-5.4–6.2
+   non-pro line, but that is where its standard-pricing tier ends
+   (`cost.tiers` switch above 272000 input tokens); gpt-6.2-sol served
+   529K-token prompts all day at a declared 1050000, matching its
+   pro/healthcare siblings. For such a family, declare the sibling-proven
+   window (1050000 here). Whatever you declare, verify by running a
+   disposable turn on each model before calling the catalog done, and
+   warn the owner about any that cannot run.
 3. The authorized operator writes `pi-model-policy.json` next to the
    runtime's `state/` directory. Keep the policy and its dedicated Pi
    directory protected from untrusted companion or project changes. This
@@ -165,7 +206,10 @@ For **each** provider the owner chooses:
 4. Check `curl -fsS http://127.0.0.1:18791/models` as an operator. Before
    setup it must return `{"models":[]}` and the Space should mark every
    companion unavailable. After setup, only the approved model IDs should
-   appear. Run a disposable turn to verify that the authorized route
+   appear. Then reload the Space so the client re-syncs its stored model
+   catalog from the pilot — the companion picker reads the stored
+   catalog, so a stale one-model catalog keeps showing one model even
+   after the pilot serves the full list. Run a disposable turn to verify that the authorized route
    accepts the credential and actually serves a model; issuance/catalog
    discovery is not proof of inference. Revoke the test credential and
    confirm new turns are refused rather than falling back to another host.
