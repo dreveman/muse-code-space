@@ -44,8 +44,9 @@ function DialogShell({ role = "dialog", labelledBy, describedBy, busy, onCancel,
 
 // Permanent delete needs a deliberate yes and must say it can't be undone.
 // Cancel has focus.
-export function ConfirmDeleteDialog({ title, busy, error, onCancel, onConfirm }: {
+export function ConfirmDeleteDialog({ title, kind = "task", busy, error, onCancel, onConfirm }: {
   title: string;
+  kind?: "task" | "companion";
   busy: boolean;
   error: string | null;
   onCancel: () => void;
@@ -53,10 +54,16 @@ export function ConfirmDeleteDialog({ title, busy, error, onCancel, onConfirm }:
 }) {
   return (
     <DialogShell role="alertdialog" labelledBy="delete-dialog-title" describedBy="delete-dialog-body" busy={busy} onCancel={onCancel}>
-      <h2 id="delete-dialog-title">Delete task permanently?</h2>
+      <h2 id="delete-dialog-title">{kind === "companion" ? "Remove custom companion?" : "Delete task permanently?"}</h2>
       <div id="delete-dialog-body">
-        <p>The task “{title}” and its conversation will be deleted.</p>
-        <p className="confirm-dialog-note">The task’s working directory and its files will also be deleted.</p>
+        {kind === "companion" ? (
+          <p>“{title}” will be removed from your roster. Its past conversations and files will stay.</p>
+        ) : (
+          <>
+            <p>The task “{title}” and its conversation will be deleted.</p>
+            <p className="confirm-dialog-note">The task’s working directory and its files will also be deleted.</p>
+          </>
+        )}
         <p className="confirm-dialog-warning"><strong>This can’t be undone.</strong></p>
       </div>
       {error && <p className="confirm-dialog-error" role="alert">{error}</p>}
@@ -65,7 +72,7 @@ export function ConfirmDeleteDialog({ title, busy, error, onCancel, onConfirm }:
           Cancel
         </button>
         <button type="button" className="confirm-dialog-delete" onClick={onConfirm} disabled={busy}>
-          {busy ? "Deleting…" : "Delete permanently"}
+          {kind === "companion" ? (busy ? "Removing…" : "Remove companion") : (busy ? "Deleting…" : "Delete permanently")}
         </button>
       </div>
     </DialogShell>

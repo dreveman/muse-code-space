@@ -100,6 +100,8 @@ jobs:
         run: bun install --frozen-lockfile
       - name: Typecheck
         run: bun run typecheck
+      - name: Custom companion removal action (in-memory database)
+        run: bun test server/src/customCompanionRemoval.test.ts
       - name: Node tests (client, server, web — all suites)
         run: node --test client/src/*.test.mjs server/src/*.test.mjs web/*.test.mjs
 

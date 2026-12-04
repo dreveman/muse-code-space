@@ -550,8 +550,9 @@ const WORKSPACE_ROOT = `${HOME_ROOT}/workspace`;
 // Placeholder model id stored before the pilot reports the one it chose.
 const FALLBACK_MODEL_ID = PI_DEFAULT_MODEL;
 const companionAssignmentLocks = new Set<string>();
-function lockCompanionAssignment(taskId: string, name: string): (() => void) | null {
-  const keys = [`task:${taskId}`, `companion:${name.trim().toLowerCase()}`];
+function lockCompanionAssignment(taskId: string | null, name: string): (() => void) | null {
+  const keys = [`companion:${name.trim().toLowerCase()}`];
+  if (taskId !== null) keys.push(`task:${taskId}`);
   if (keys.some((key) => companionAssignmentLocks.has(key))) return null;
   keys.forEach((key) => companionAssignmentLocks.add(key));
   return () => keys.forEach((key) => companionAssignmentLocks.delete(key));
@@ -757,6 +758,15 @@ async function assignableCompanions(db: CompanionDb): Promise<AssignableCompanio
 
 async function assignableCompanionById(db: CompanionDb, id: string): Promise<AssignableCompanion | undefined> {
   return (await assignableCompanions(db)).find((companion) => companion.id === id);
+}
+
+// An action can read the roster before removal acquires the assignment lock.
+// Recheck the chosen ID after taking that same lock, not just its name.
+async function companionStillInRoster(db: CompanionDb, id: string): Promise<boolean> {
+  if ((BUILTIN_COMPANION_IDS as readonly string[]).includes(id)) return true;
+  const rows = await db.select({ id: schema.customCompanions.id }).from(schema.customCompanions)
+    .where(eq(schema.customCompanions.id, id)).limit(1);
+  return rows.length > 0;
 }
 
 async function projectBriefingFor(db: CompanionDb, projectId: string | null | undefined): Promise<string | null> {
@@ -3806,6 +3816,37 @@ export const Actions = {
     },
   }),
 
+  removeCustomCompanion: defineAction({
+    request: z.object({ id: z.string().trim().min(1).max(200) }).strict(),
+    response: z.object({ ok: z.boolean(), error: z.string().nullable() }),
+    async handler(ctx, args) {
+      if ((BUILTIN_COMPANION_IDS as readonly string[]).includes(args.id)) {
+        return { ok: false, error: "Built-in companions can’t be removed." };
+      }
+      const db = ctx.db<typeof schema>();
+      const rows = await db.select({ name: schema.customCompanions.name }).from(schema.customCompanions)
+        .where(eq(schema.customCompanions.id, args.id)).limit(1);
+      const companion = rows[0];
+      if (!companion) return { ok: false, error: "Custom companion not found." };
+      const release = lockCompanionAssignment(null, companion.name);
+      if (!release) return { ok: false, error: "This companion is being assigned or updated. Try again in a moment." };
+      try {
+        // Remove the roster entry only. Past tasks, transcripts, and files are independent.
+        const deleted = await db.delete(schema.customCompanions).where(and(
+          eq(schema.customCompanions.id, args.id),
+          sql`not exists (select 1 from sessions where archived = 0 and lower(trim(title)) = ${companion.name.trim().toLowerCase()})`,
+        )).returning({ id: schema.customCompanions.id });
+        if (!deleted.length) {
+          return { ok: false, error: "Archive or reassign this companion’s current task before removing it, then refresh and try again." };
+        }
+        ctx.invalidateQueries({ queryKeys: [["custom-companions"], ["companion-statistics"]] });
+        return { ok: true, error: null };
+      } finally {
+        release();
+      }
+    },
+  }),
+
   createSession: defineAction({
     request: z.object({
       session_id: z.string().trim().min(1).max(200),
@@ -3879,6 +3920,9 @@ export const Actions = {
       const release = lockCompanionAssignment(id, agentName);
       if (!release) return { ok: false, id: null, start_status: null, error: "This agent is being assigned. Try again in a moment." };
       try {
+        if (!await companionStillInRoster(db, agent.id)) {
+          return { ok: false, id: null, start_status: null, error: "Agent not found in the roster." };
+        }
         const taken = await db.select({ id: schema.sessions.id }).from(schema.sessions)
           .where(and(ne(schema.sessions.id, id), eq(schema.sessions.archived, false),
             sql`lower(trim(${schema.sessions.title})) = ${agentName.trim().toLowerCase()}`)).limit(1);
@@ -4167,6 +4211,7 @@ export const Actions = {
       }
       try {
         const db = ctx.db<typeof schema>();
+        if (!await companionStillInRoster(db, companion.id)) return { ok: false, error: "Agent not found." };
         const sessions = await db.select().from(schema.sessions);
         const session = sessions.find((item) => item.id === args.id);
         if (!session) return { ok: false, error: "Task not found." };
@@ -4235,6 +4280,7 @@ export const Actions = {
       if (!release) throw new Error("This session or agent is being assigned. Try again in a moment.");
       try {
         const db = ctx.db<typeof schema>();
+        if (!await companionStillInRoster(db, agent.id)) throw new Error("Agent not found in the roster.");
         const sessions = await db.select().from(schema.sessions);
         const existing = sessions.find((item) => item.id === args.id);
         if (existing && existing.title !== agent.name) throw new Error("Use assignAgent to change the session's agent.");
