@@ -5358,6 +5358,7 @@ export function App() {
                           onColorModeChange={(mode) => { applyColorMode(mode); setColorMode(mode); }}
                           showRawToolOutput={showRawToolOutput}
                           onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)}
+                          models={accessibleModels}
                           splitViewOptions={canSplit ? splitViewOptionsFor(detailMenuSession.id) : undefined}
                           onSelectSplitSession={canSplit ? (targetId) => linkConversations(detailMenuSession.id, targetId) : undefined}
                         />
@@ -5368,6 +5369,7 @@ export function App() {
     detailSession,
     detailMenuSession,
     detailAgentName,
+    accessibleModels,
     connectionLost,
     pilotUnavailable,
     sessionPast,
@@ -5538,7 +5540,8 @@ export function App() {
                         <SessionMenu actions={viewMenuActions} colorMode={colorMode}
                           onColorModeChange={(mode) => { applyColorMode(mode); setColorMode(mode); }}
                           showRawToolOutput={showRawToolOutput}
-                          onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)} />
+                          onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)}
+                          models={accessibleModels} />
                       </div>
                     </div>
                     <div className="terminal-body">
@@ -5607,7 +5610,8 @@ export function App() {
                   },
                 }] : viewMenuActions} colorMode={colorMode}
                   onColorModeChange={(mode) => { applyColorMode(mode); setColorMode(mode); }}
-                  showRawToolOutput={showRawToolOutput} onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)} />} /> : <>
+                  showRawToolOutput={showRawToolOutput} onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)}
+                  models={accessibleModels} />} /> : <>
               {!draftSelected && (selectedId === null || shouldShowConversationLoading({ isPending: detailQuery.isPending, hasDetailSession: detailSession !== null && detailSession !== undefined, hasListSession: selectedSession !== null }) || !sessionsQuery.data || sessions.length === 0) && (
                 <div className="chat-floating-toolbar" role="group" aria-label="Chat controls">
                   {sessionsQuery.data && (sessions.length === 0 || selectedId === null) ? (
@@ -5627,7 +5631,8 @@ export function App() {
                     <SessionMenu actions={viewMenuActions} colorMode={colorMode}
                       onColorModeChange={(mode) => { applyColorMode(mode); setColorMode(mode); }}
                       showRawToolOutput={showRawToolOutput}
-                      onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)} />
+                      onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)}
+                      models={accessibleModels} />
                   </div>
                 </div>
               )}
@@ -5645,6 +5650,7 @@ export function App() {
                 <HomeWelcomeCard
                   sessions={sessions}
                   availableCompanions={availableCompanions}
+                  models={accessibleModels}
                   userName={assistantIdentityQuery.data?.user_name ?? null}
                   assistantName={assistantIdentityQuery.data?.name ?? null}
                   formatTime={(iso) => formatRelativeTime(iso, sidebarClockMs)}
@@ -5855,7 +5861,7 @@ export function App() {
                         {/* While connecting the catalog check has not completed, so an
                             "unavailable" verdict would be a guess; the header already
                             says the companion is connecting. */}
-                        {!promptConnectionLost && accessibleModels !== undefined && <CompanionAccessNotice access={detailModelAccess} modelName={displayModelLabel(detailModelId, accessibleModels)} />}
+                        {!promptConnectionLost && accessibleModels !== undefined && <CompanionAccessNotice access={detailModelAccess} modelId={detailModelId} modelName={displayModelLabel(detailModelId, accessibleModels)} />}
                         <div className={`terminal-composer${activeMention ? " menu-open" : ""}`}>
                           <ComposerAttachmentStrip
                             attachments={attachments}
@@ -6815,6 +6821,7 @@ function LinkedConversationPane({
               onColorModeChange={onColorModeChange}
               showRawToolOutput={showRawToolOutput}
               onToggleRawToolOutput={onToggleRawToolOutput}
+              models={accessibleModels}
               splitViewOptions={splitViewOptions}
               onSelectSplitSession={onSelectSplitSession}
             />
