@@ -262,7 +262,7 @@ async function catalog() {
     // A fresh or unprovisioned VM serves an authoritative empty catalog.
     // Do not start Pi or try a provider to see what the network lets through.
     if (policy && !policy.providers.size) return { models: [] };
-    const rpc = new PiRpc({ bin: PI_BIN, args: ["--mode", "rpc", "--no-session", "--no-approve",
+    const rpc = new PiRpc({ bin: PI_BIN, args: ["--mode", "rpc", "--no-session", "--no-approve", "--no-context-files",
       ...(policy ? vmPiArgs(policy.agentDir) : [])], cwd: STATE_DIR, env: piEnv(), onWire: wire });
     try {
       const timeout = policy ? 5000 : undefined;
@@ -326,7 +326,7 @@ async function openSession(id, meta) {
   const token = randomUUID();
   const session = new PiSession({
     sessionId: id, bin: PI_BIN, cwd: meta.workspaceRoot,
-    args: ["--mode", "rpc", "--no-approve", "--tools", "+codemode", "--session-dir", sessionDir, "--session-id", id,
+    args: ["--mode", "rpc", "--no-approve", "--no-context-files", "--tools", "+codemode", "--session-dir", sessionDir, "--session-id", id,
       ...(vm ? [...vmPiArgs(vm.agentDir, { companion: true }), "--model", meta.modelId] : []), "-e", COMPANION_EXTENSION],
     ...(vm && { authorizeModel: (model) => authorizeVmModel(vm.agentDir, model) }),
     env: piEnv({ CODE_SPACE_COMPANION_MCP_URL: "http://127.0.0.1:" + PORT + "/mcp/" + token }),
