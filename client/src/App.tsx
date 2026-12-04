@@ -1893,6 +1893,9 @@ export function App() {
   const [deleteTarget, setDeleteTarget] = useState<{ id: string; title: string } | null>(null);
   const [deleteError, setDeleteError] = useState<string | null>(null);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [removeCompanionTarget, setRemoveCompanionTarget] = useState<Pick<Companion, "id" | "name"> | null>(null);
+  const [removeCompanionBusy, setRemoveCompanionBusy] = useState(false);
+  const [removeCompanionError, setRemoveCompanionError] = useState<string | null>(null);
   const [archiveError, setArchiveError] = useState<string | null>(null);
   const [handoffBusy, setHandoffBusy] = useState(false);
   const [collapsedGroups, setCollapsedGroups] = useState<ReadonlySet<string>>(new Set());
@@ -2910,6 +2913,36 @@ export function App() {
     }
   };
 
+  const removeCustomCompanion = async (id: string) => {
+    if (removeCompanionBusy || creating || queuedPrompt?.kind === "draft") return;
+    setRemoveCompanionBusy(true);
+    setRemoveCompanionError(null);
+    try {
+      const result = await api.removeCustomCompanion({ id });
+      if (!result.ok) {
+        setRemoveCompanionError(result.error ?? "Companion could not be removed.");
+        return;
+      }
+      if (draft?.companionId === id) {
+        setDraft((current) => current?.companionId === id ? null : current);
+        setSelectedId((current) => current === draft.id ? null : current);
+      }
+      setSelectedCompanionId((current) => current === id ? null : current);
+      setCreateError(null);
+      setMobileListOpen(true);
+      queryClient.setQueryData<typeof customCompanionsQuery.data>(["custom-companions"], (current) => current && ({
+        companions: current.companions.filter((companion) => companion.id !== id),
+      }));
+      void queryClient.invalidateQueries({ queryKey: ["custom-companions"] });
+      void queryClient.invalidateQueries({ queryKey: ["companion-statistics"] });
+      setRemoveCompanionTarget(null);
+    } catch {
+      setRemoveCompanionError("Companion could not be removed. Try again.");
+    } finally {
+      setRemoveCompanionBusy(false);
+    }
+  };
+
   const uiStateQuery = useQuery({
     queryKey: ["ui-state"],
     queryFn: () => api.getUiState({}),
@@ -3912,7 +3945,7 @@ export function App() {
 
   const submitDraft = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!draft || creating || firstMessageSendingRef.current || selectedModelBlocked) return;
+    if (!draft || creating || firstMessageSendingRef.current || selectedModelBlocked || removeCompanionTarget) return;
     if (!availableCompanions.some((companion) => companion.id === draft.companionId)) {
       setCreateError("This companion is already on a task. Pick another companion.");
       return;
@@ -5563,7 +5596,16 @@ export function App() {
                     openHomeWelcome();
                   }
                 }}
-                actions={<SessionMenu actions={viewMenuActions} colorMode={colorMode}
+                actions={<SessionMenu actions={selectedCompanion.custom ? [...viewMenuActions, {
+                  key: "remove-custom-companion",
+                  label: "Remove companion",
+                  description: "Remove from your roster without deleting past conversations",
+                  disabled: draftBusy || removeCompanionBusy,
+                  onActivate: () => {
+                    setRemoveCompanionError(null);
+                    setRemoveCompanionTarget({ id: selectedCompanion.id, name: selectedCompanion.name });
+                  },
+                }] : viewMenuActions} colorMode={colorMode}
                   onColorModeChange={(mode) => { applyColorMode(mode); setColorMode(mode); }}
                   showRawToolOutput={showRawToolOutput} onToggleRawToolOutput={() => setShowRawToolOutput((value) => !value)} />} /> : <>
               {!draftSelected && (selectedId === null || shouldShowConversationLoading({ isPending: detailQuery.isPending, hasDetailSession: detailSession !== null && detailSession !== undefined, hasListSession: selectedSession !== null }) || !sessionsQuery.data || sessions.length === 0) && (
@@ -6147,6 +6189,16 @@ export function App() {
       )}
       {textPrompt && (
         <TextPromptDialog key={textPrompt.title} spec={textPrompt} onClose={() => setTextPrompt(null)} />
+      )}
+      {removeCompanionTarget && (
+        <ConfirmDeleteDialog
+          title={removeCompanionTarget.name}
+          kind="companion"
+          busy={removeCompanionBusy}
+          error={removeCompanionError}
+          onCancel={() => setRemoveCompanionTarget(null)}
+          onConfirm={() => void removeCustomCompanion(removeCompanionTarget.id)}
+        />
       )}
       {deleteTarget && (
         <ConfirmDeleteDialog
