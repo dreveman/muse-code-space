@@ -61,6 +61,7 @@
 .companion-access-notice { display: grid; justify-items: center; gap: 6px; margin: 14px 0; color: var(--dim); font: 12px/1.5 var(--sans); text-align: center; }
 .companion-access-notice .companion-lock { margin-left: 0; margin-right: 3px; }
 .provider-setup { min-width: 0; max-width: 100%; }
+.provider-setup-note { margin: 6px 0 0; color: var(--dim); font: 12px/1.5 var(--sans); }
 .provider-setup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .provider-setup-control { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 4px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--surface); color: var(--text); font: 600 12px/1.25 var(--sans); text-align: center; text-decoration: none; cursor: pointer; }
 .provider-icon { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; line-height: 0; }
