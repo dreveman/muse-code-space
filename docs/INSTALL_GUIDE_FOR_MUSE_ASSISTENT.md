@@ -240,10 +240,15 @@ to Pi's built-in provider IDs rather than custom `vm-*` aliases, a VM
 `models.json` containing only `vm-*` blocks exposes zero classifier or
 image models to `codemode`.
 
-For any of the following providers the owner has **already** approved and
-connected in Secure Vault, you may add a minimal built-in provider entry in
-the same managed `models.json` using that provider's approved request-time
-`apiKey` transport (for example `!python3 …/fetch_pi_vm_credential.py custom.<name>`):
+For any of the following providers the owner has approved, you may add a
+minimal built-in provider entry in the same managed `models.json` using
+that provider's approved request-time `apiKey` transport (for example
+`!python3 …/fetch_pi_vm_credential.py custom.<name>`). The provider setup
+dialog offers these providers alongside the chat routes (Typesafe is
+decision-only; OpenAI and OpenRouter are dual — one credential serves both
+their chat route and this block). When a setup prompt asks for one whose
+credential is not connected yet, have the owner connect it in Secure Vault
+first, then add the entry:
 
 | Built-in provider ID | Vault credential | Host | Unlocks in `codemode` |
 | --- | --- | --- | --- |

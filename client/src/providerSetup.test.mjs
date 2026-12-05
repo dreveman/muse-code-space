@@ -7,11 +7,21 @@ import { autoDismissProvidersCardOnce, isUiItemDismissed, setUiItemDismissed } f
 
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 
-test("setup catalog covers exactly the documented VM providers, with fixed HTTPS links", () => {
+test("setup catalog covers exactly the documented providers, with fixed HTTPS links", () => {
   const guide = read("../../docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md");
   const documented = [...guide.matchAll(/^\| [^|\n]+ \| `(vm-[a-z]+)` \|/gm)].map((match) => match[1]);
   assert.ok(documented.length > 0);
-  assert.deepEqual(modelProviders.map(({ id }) => id).sort(), documented.sort());
+  const chatIds = modelProviders.filter(({ kind }) => kind !== "decision").map(({ id }) => id);
+  assert.deepEqual(chatIds.sort(), documented.sort());
+  // Decision-capable entries resolve under Pi built-in provider IDs, which
+  // the guide's decision-model table documents in the same order of truth.
+  const decisionSection = guide.slice(guide.indexOf("### Optional: decision"), guide.indexOf("## 2."));
+  const documentedDecision = [...decisionSection.matchAll(/^\| `([a-z][a-z0-9-]*)`[^|\n]*\|/gm)].map((match) => match[1]);
+  assert.ok(documentedDecision.length > 0);
+  const decisionIds = modelProviders
+    .filter(({ kind }) => kind !== "chat")
+    .map(({ id }) => id.replace(/^vm-/, ""));
+  assert.deepEqual(decisionIds.sort(), documentedDecision.sort());
   for (const provider of modelProviders) {
     const url = new URL(provider.accountUrl);
     assert.equal(url.protocol, "https:");
@@ -22,9 +32,35 @@ test("setup catalog covers exactly the documented VM providers, with fixed HTTPS
 test("provider resolution only recognizes supported qualified model IDs", () => {
   assert.equal(providerForModel("vm-anthropic/claude-sonnet-4-6")?.id, "vm-anthropic");
   assert.equal(providerForModel("vm-openrouter/anthropic/claude-sonnet-4.6")?.id, "vm-openrouter");
+  assert.equal(providerForModel("typesafe/jev-latest")?.id, "typesafe");
   for (const id of ["pi-default", "claude-sonnet-4-6", "vm-openai/", "vm-openai/ ", "vm-bedrock/model", "vm-openai-extra/model"]) {
     assert.equal(providerForModel(id), undefined, id);
   }
+});
+
+test("decision providers get a codemode setup prompt, not a chat-provider prompt", () => {
+  const typesafe = modelProviders.find(({ id }) => id === "typesafe");
+  assert.ok(typesafe);
+  const prompt = providerSetupPrompt(typesafe);
+  assert.match(prompt, /Typesafe \(JEV\) decision and image models for Code Space codemode/);
+  assert.match(prompt, /built-in provider "typesafe", credential custom\.typesafe/);
+  assert.match(prompt, /typesafe\/jev-latest/);
+  assert.doesNotMatch(prompt, /as a model provider/);
+  assert.match(prompt, /Secure Vault/);
+  assert.match(prompt, /Don’t ask me to paste an API key into chat/);
+});
+
+test("dual providers ask for the chat route and the decision block in one prompt", () => {
+  const openai = modelProviders.find(({ id }) => id === "vm-openai");
+  assert.ok(openai);
+  const prompt = providerSetupPrompt(openai);
+  assert.match(prompt, /add OpenAI \(vm-openai\) as a model provider for Code Space/);
+  assert.match(prompt, /Also enable its decision and image models for Code Space codemode/);
+  assert.match(prompt, /built-in provider "openai", same credential/);
+  assert.match(prompt, /openai\/gpt-6-luna/);
+  const anthropic = modelProviders.find(({ id }) => id === "vm-anthropic");
+  assert.ok(anthropic);
+  assert.doesNotMatch(providerSetupPrompt(anthropic), /decision/);
 });
 
 test("the prompt names the selected provider and only requests a model that belongs to it", () => {

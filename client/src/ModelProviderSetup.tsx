@@ -53,6 +53,12 @@ export function ProviderSetupActions({ provider, modelId, showManualCopy = false
             onFocus={(event) => event.currentTarget.select()} />
         </label>
       )}
+      {provider.kind === "decision" && (
+        <p className="provider-setup-note">Decision &amp; image models power codemode classify and image calls — they don’t add chat companions.</p>
+      )}
+      {provider.kind === "both" && (
+        <p className="provider-setup-note">Also enables this provider’s decision &amp; image models for codemode classify and image calls.</p>
+      )}
     </div>
   );
 }

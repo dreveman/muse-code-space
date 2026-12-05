@@ -1,21 +1,28 @@
-// Public setup links for the VM-supported providers in
+// Public setup links for the providers documented in
 // docs/INSTALL_GUIDE_FOR_MUSE_ASSISTENT.md. This is not the live access list.
+// Chat providers are the VM `vm-*` routes from the guide's provider table.
+// Decision providers expose Pi built-in classifier/image models to codemode
+// through a built-in provider credential block (the guide's decision-model
+// subsection); they add no chat models. A provider can be both: its chat
+// route is the `vm-*` entry and the same credential also unlocks its
+// built-in decision/image models.
 export const modelProviders = [
-  { id: "vm-anthropic", name: "Anthropic (Claude)", accountUrl: "https://console.anthropic.com/settings/keys" },
-  { id: "vm-cerebras", name: "Cerebras", accountUrl: "https://cloud.cerebras.ai/" },
-  { id: "vm-deepseek", name: "DeepSeek", accountUrl: "https://platform.deepseek.com/api_keys" },
-  { id: "vm-fireworks", name: "Fireworks", accountUrl: "https://app.fireworks.ai/" },
-  { id: "vm-google", name: "Google (Gemini)", accountUrl: "https://aistudio.google.com/api-keys" },
-  { id: "vm-groq", name: "Groq", accountUrl: "https://console.groq.com/keys" },
-  { id: "vm-huggingface", name: "Hugging Face", accountUrl: "https://huggingface.co/settings/tokens" },
-  { id: "vm-minimax", name: "MiniMax", accountUrl: "https://platform.minimax.io/user-center/basic-information/interface-key" },
-  { id: "vm-mistral", name: "Mistral", accountUrl: "https://console.mistral.ai/api-keys" },
-  { id: "vm-moonshotai", name: "Moonshot (Kimi)", accountUrl: "https://platform.moonshot.ai/console/api-keys" },
-  { id: "vm-nvidia", name: "NVIDIA", accountUrl: "https://build.nvidia.com/" },
-  { id: "vm-openai", name: "OpenAI", accountUrl: "https://platform.openai.com/api-keys" },
-  { id: "vm-openrouter", name: "OpenRouter", accountUrl: "https://openrouter.ai/settings/keys" },
-  { id: "vm-together", name: "Together AI", accountUrl: "https://api.together.ai/settings/api-keys" },
-  { id: "vm-xai", name: "xAI (Grok)", accountUrl: "https://console.x.ai/" },
+  { id: "vm-anthropic", name: "Anthropic (Claude)", accountUrl: "https://console.anthropic.com/settings/keys", kind: "chat" },
+  { id: "vm-cerebras", name: "Cerebras", accountUrl: "https://cloud.cerebras.ai/", kind: "chat" },
+  { id: "vm-deepseek", name: "DeepSeek", accountUrl: "https://platform.deepseek.com/api_keys", kind: "chat" },
+  { id: "vm-fireworks", name: "Fireworks", accountUrl: "https://app.fireworks.ai/", kind: "chat" },
+  { id: "vm-google", name: "Google (Gemini)", accountUrl: "https://aistudio.google.com/api-keys", kind: "chat" },
+  { id: "vm-groq", name: "Groq", accountUrl: "https://console.groq.com/keys", kind: "chat" },
+  { id: "vm-huggingface", name: "Hugging Face", accountUrl: "https://huggingface.co/settings/tokens", kind: "chat" },
+  { id: "vm-minimax", name: "MiniMax", accountUrl: "https://platform.minimax.io/user-center/basic-information/interface-key", kind: "chat" },
+  { id: "vm-mistral", name: "Mistral", accountUrl: "https://console.mistral.ai/api-keys", kind: "chat" },
+  { id: "vm-moonshotai", name: "Moonshot (Kimi)", accountUrl: "https://platform.moonshot.ai/console/api-keys", kind: "chat" },
+  { id: "vm-nvidia", name: "NVIDIA", accountUrl: "https://build.nvidia.com/", kind: "chat" },
+  { id: "vm-openai", name: "OpenAI", accountUrl: "https://platform.openai.com/api-keys", kind: "both", decisionExample: "openai/gpt-6-luna" },
+  { id: "vm-openrouter", name: "OpenRouter", accountUrl: "https://openrouter.ai/settings/keys", kind: "both" },
+  { id: "vm-together", name: "Together AI", accountUrl: "https://api.together.ai/settings/api-keys", kind: "chat" },
+  { id: "vm-xai", name: "xAI (Grok)", accountUrl: "https://console.x.ai/", kind: "chat" },
+  { id: "typesafe", name: "Typesafe (JEV)", accountUrl: "https://console.typesafe.ai/keys", kind: "decision", decisionExample: "typesafe/jev-latest" },
 ] as const;
 
 export type ModelProvider = (typeof modelProviders)[number];
@@ -73,9 +80,31 @@ export function providerForModel(modelId: string): ModelProvider | undefined {
   return modelProviders.find(({ id }) => id === modelId.slice(0, slash));
 }
 
+// The Pi built-in provider ID a setup entry's decision/image models resolve
+// under: the entry's own ID minus any `vm-` chat-route prefix.
+export function decisionProviderId(provider: ModelProvider): string {
+  return provider.id.replace(/^vm-/, "");
+}
+
 export function providerSetupPrompt(provider: ModelProvider, modelId?: string): string {
-  const model = modelId && providerForModel(modelId)?.id === provider.id
-    ? ` Please enable the requested model ${JSON.stringify(modelId)} if supported.`
-    : "";
-  return `Please add ${provider.name} (${provider.id}) as a model provider for Code Space using the documented Secure Vault setup.${model} If I haven’t connected the credential yet, tell me what to connect in Secure Vault. Don’t ask me to paste an API key into chat.`;
+  const parts: string[] = [];
+  if (provider.kind !== "decision") {
+    const model = modelId && providerForModel(modelId)?.id === provider.id
+      ? ` Please enable the requested model ${JSON.stringify(modelId)} if supported.`
+      : "";
+    parts.push(`Please add ${provider.name} (${provider.id}) as a model provider for Code Space using the documented Secure Vault setup.${model}`);
+  }
+  if (provider.kind !== "chat") {
+    const builtin = decisionProviderId(provider);
+    const example = "decisionExample" in provider && provider.decisionExample
+      ? `, for example ${provider.decisionExample}`
+      : "";
+    parts.push(
+      provider.kind === "decision"
+        ? `Please enable ${provider.name} decision and image models for Code Space codemode using the documented decision-model setup (built-in provider ${JSON.stringify(builtin)}, credential custom.${builtin})${example}.`
+        : `Also enable its decision and image models for Code Space codemode using the documented decision-model setup (built-in provider ${JSON.stringify(builtin)}, same credential)${example}.`,
+    );
+  }
+  parts.push("If I haven’t connected the credential yet, tell me what to connect in Secure Vault. Don’t ask me to paste an API key into chat.");
+  return parts.join(" ");
 }
