@@ -53,8 +53,10 @@ test("model names stay formatted in companion details and the catalog", () => {
   const app = readFileSync(new URL("./App.tsx", import.meta.url), "utf8");
   const cards = readFileSync(new URL("./Companions.tsx", import.meta.url), "utf8");
   const transcript = readFileSync(new URL("./TranscriptCompanion.tsx", import.meta.url), "utf8");
-  assert.ok(cards.includes("displayModelLabel(companion.model.preferredId, models)"));
-  assert.ok(transcript.includes("displayModelLabel(companion.model.preferredId, models)"));
+  assert.ok(cards.includes("displayModelLabel(modelId, models)"));
+  assert.ok(cards.includes("<CompanionModelSelect"));
+  for (const view of [cards, transcript]) assert.ok(view.includes("<CompanionConfiguration"));
+  assert.ok(!app.includes("<CompanionModelSelect"));
   assert.ok(!app.includes('aria-label="Change model and effort"'));
 });
 

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent } from "react";
 import { companionModelAccess, computeCompanionStats, PI_DEFAULT_MODEL } from "../../server/src/companionModels";
-import { iconDonorCompanions } from "./Companions";
+import { CompanionModelSelect, iconDonorCompanions } from "./Companions";
 import { CompanionAccessNotice } from "./CompanionAccess";
 import { displayModelLabel, type CatalogModel } from "./modelLabel";
 import { agentNameHue } from "./agentColor";
@@ -51,8 +51,6 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
   const [soulEditing, setSoulEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const iconWrapRef = useRef<HTMLDivElement>(null);
-
-  const modelOptions = [PI_DEFAULT_MODEL, ...new Set([...(models ?? []).map((m) => m.id), modelId].filter((id) => id !== PI_DEFAULT_MODEL))];
 
   const availableIcons = iconDonorCompanions.filter((option) => !usedIconIds.includes(option.id));
   const donor = iconId && iconId !== "custom" ? iconDonorCompanions.find((item) => item.id === iconId) : undefined;
@@ -230,10 +228,8 @@ export function CreateCompanionCard({ models, existingNames, usedIconIds, busy, 
           <div>
             <dt><label htmlFor="create-companion-model">Preferred model</label></dt>
             <dd>
-              <select id="create-companion-model" className="companion-create-select" value={modelId} disabled={busy}
-                onChange={(event) => setModelId(event.target.value)}>
-                {modelOptions.map((id) => <option key={id} value={id}>{displayModelLabel(id, models)}</option>)}
-              </select>
+              <CompanionModelSelect id="create-companion-model" models={models} value={modelId}
+                disabled={busy} onChange={setModelId} />
             </dd>
           </div>
           <div>

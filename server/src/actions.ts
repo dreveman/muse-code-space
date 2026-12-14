@@ -753,7 +753,12 @@ async function listCustomCompanionRows(db: CompanionDb): Promise<CustomCompanion
 }
 
 async function assignableCompanions(db: CompanionDb): Promise<AssignableCompanion[]> {
-  return [...builtinAssignableCompanions(), ...(await listCustomCompanionRows(db)).map(customToAssignable)];
+  const overrides = await db.select().from(schema.companionModelOverrides);
+  const builtins = builtinAssignableCompanions().map((companion) => {
+    const override = overrides.find((row) => row.companionId === companion.id);
+    return override ? { ...companion, model: { ...companion.model, preferredId: override.modelId } } : companion;
+  });
+  return [...builtins, ...(await listCustomCompanionRows(db)).map(customToAssignable)];
 }
 
 async function assignableCompanionById(db: CompanionDb, id: string): Promise<AssignableCompanion | undefined> {
@@ -3688,11 +3693,47 @@ export const Actions = {
 
   listCustomCompanions: defineAction({
     request: z.object({}),
-    response: z.object({ companions: z.array(customCompanionResponseSchema) }),
+    response: z.object({
+      companions: z.array(customCompanionResponseSchema),
+      overrides: z.array(z.object({ companionId: z.string(), modelId: z.string() })),
+    }),
     async handler(ctx) {
       const db = ctx.db<typeof schema>();
       const rows = await listCustomCompanionRows(db);
-      return { companions: rows.map(customToResponse) };
+      return { companions: rows.map(customToResponse), overrides: await db.select().from(schema.companionModelOverrides) };
+    },
+  }),
+
+  setCompanionModel: defineAction({
+    request: z.object({
+      companion_id: z.string().trim().min(1).max(200),
+      model_id: z.string().trim().min(1).max(200),
+    }).strict(),
+    response: z.object({ error: z.string().nullable() }),
+    privileged: [privileged.resolvePilotUrl],
+    async handler(ctx, { companion_id: id, model_id: modelId }) {
+      const db = ctx.db<typeof schema>();
+      const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
+      const models = await readPilotModels(baseUrl);
+      if (!(modelId === PI_DEFAULT_MODEL ? models.some((model) => model.is_default) : models.some((model) => model.id === modelId))) {
+        return { error: "That model is unavailable. Choose another model." };
+      }
+      const builtin = builtinAssignableCompanions().find((item) => item.id === id);
+      if (builtin) {
+        const overrides = schema.companionModelOverrides;
+        if (modelId === builtin.model.preferredId) {
+          await db.delete(overrides).where(eq(overrides.companionId, id));
+        } else {
+          await db.insert(overrides).values({ companionId: id, modelId })
+            .onConflictDoUpdate({ target: overrides.companionId, set: { modelId } });
+        }
+      } else {
+        const updated = await db.update(schema.customCompanions).set({ modelId, updatedAt: new Date() })
+          .where(eq(schema.customCompanions.id, id)).returning({ id: schema.customCompanions.id });
+        if (!updated.length) return { error: "Companion not found." };
+      }
+      ctx.invalidateQueries({ queryKeys: [["custom-companions"]] });
+      return { error: null };
     },
   }),
 
@@ -4397,7 +4438,7 @@ export const Actions = {
       }
 
       const effort = session.reasoningEffort;
-      const modelId = session.modelId;
+      const modelId = (await assignableCompanionByName(db, session.title))?.model.preferredId ?? session.modelId;
       let effectiveModelId = modelId;
       let storedContent = args.content;
       if (session.pilotSessionId) {
@@ -4520,7 +4561,7 @@ export const Actions = {
         if (!claimed.length) return { ok: false, id: null, start_status: null, error: companionBusyMessage(session.title) };
         reserved = true;
         const effort = session.reasoningEffort;
-        const modelId = session.modelId;
+        const modelId = (await assignableCompanionByName(db, session.title))?.model.preferredId ?? session.modelId;
 
         if (session.pilotSessionId) {
           let effectiveModelId: string;

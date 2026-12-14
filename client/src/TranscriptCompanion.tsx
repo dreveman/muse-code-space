@@ -2,8 +2,8 @@ import { memo, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProp
 import { useQuery } from "@tanstack/react-query";
 import { api } from "./api";
 import { agentNameHue } from "./agentColor";
-import { artworkForCompanionName, CompanionAccomplishmentsRow, companions, type Companion } from "./Companions";
-import { CompanionMusicBanner, CompanionMusicSection, CompanionTunedBadge } from "./SpotifyMusic";
+import { artworkForCompanionName, CompanionAccomplishmentsRow, CompanionConfiguration, companions, type Companion } from "./Companions";
+import { CompanionMusicBanner, CompanionTunedBadge } from "./SpotifyMusic";
 import {
   isAnimationPreloaded,
   isIdleMotionAllowed,
@@ -13,7 +13,7 @@ import {
   subscribeSlowConnection,
   useProgressiveCompanionImage,
 } from "./CompanionAvatar";
-import { displayModelLabel, type CatalogModel } from "./modelLabel";
+import type { CatalogModel } from "./modelLabel";
 import { ExpandButton } from "./MoreCompanionsButton";
 import { parseAgentsRow } from "./AgentsEvent";
 import { parsePrMonitor } from "./prMonitor";
@@ -271,8 +271,7 @@ export const TranscriptCompanion = memo(function TranscriptCompanion({
 }) {
   const companion =
     companionProp ??
-    companions.find((item) => item.name.toLowerCase() === name.toLowerCase()) ??
-    companions[0];
+    companions.find((item) => item.name.toLowerCase() === name.toLowerCase());
   const artwork = companion?.artwork ?? artworkForCompanionName(name);
   const [open, setOpen] = useState(false);
   const [mounted, setMounted] = useState(false);
@@ -407,6 +406,7 @@ export const TranscriptCompanion = memo(function TranscriptCompanion({
         ref={triggerRef}
         type="button"
         className="transcript-companion-trigger"
+        disabled={!companion}
         aria-haspopup="dialog"
         aria-expanded={open}
         aria-controls={mounted ? menuId : undefined}
@@ -570,25 +570,8 @@ export const TranscriptCompanion = memo(function TranscriptCompanion({
                   </ExpandButton>
                   {detailsOpen && (
                     <div id={`${menuId}-details`}>
-                      <dl className="companion-configuration">
-                        <div>
-                          <dt>Preferred model</dt>
-                          <dd>{displayModelLabel(companion.model.preferredId, models)}</dd>
-                        </div>
-                        <div>
-                          <dt>Effort</dt>
-                          <dd>{companion.effort === "xhigh" ? "Extra high" : companion.effort}</dd>
-                        </div>
-                      </dl>
-                      <CompanionMusicSection companion={companion} />
-                      <details
-                        className="companion-soul"
-                        open={soulOpen}
-                        onToggle={(event) => setSoulOpen(event.currentTarget.open)}
-                      >
-                        <summary>SOUL.md</summary>
-                        <pre>{companion.artwork.soul}</pre>
-                      </details>
+                      <CompanionConfiguration key={companion.id} companion={companion} models={models}
+                        soulOpen={soulOpen} onToggleSoul={setSoulOpen} />
                     </div>
                   )}
                 </section>
