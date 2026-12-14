@@ -1,11 +1,11 @@
-import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { memo, useEffect, useId, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { api } from "./api";
 import { builtinCompanionDefinitions, companionDefinitions, companionForName, companionRoleTitle } from "./companionRoster";
 import { companionArtwork, type CompanionArtwork } from "./companionArtwork";
 import { agentNameHue } from "./agentColor";
 import { displayModelLabel, type CatalogModel } from "./modelLabel";
-import { companionModelAccess, computeCompanionStats, type CompanionStats } from "../../server/src/companionModels";
+import { companionModelAccess, computeCompanionStats, PI_DEFAULT_MODEL, type CompanionStats } from "../../server/src/companionModels";
 import {
   companionAccomplishments,
   highestAccomplishmentIcon,
@@ -285,7 +285,24 @@ let savedDetailsOpen = false;
 let savedSoulOpen = false;
 let savedSpacing: { skills?: string; details?: string } = {};
 
-function CompanionConfiguration({
+export function CompanionModelSelect({ id, models, value, disabled, onChange }: {
+  id: string;
+  models?: readonly CatalogModel[];
+  value: string;
+  disabled: boolean;
+  onChange: (id: string) => void;
+}) {
+  const options = new Set([PI_DEFAULT_MODEL, ...(models ?? []).map((model) => model.id), value]);
+  return <select id={id} className="companion-create-select" value={value} disabled={disabled}
+    onChange={(event) => onChange(event.target.value)}>
+    {[...options].map((modelId) => <option key={modelId} value={modelId}
+      disabled={modelId !== PI_DEFAULT_MODEL && !models?.some((model) => model.id === modelId)}>
+      {displayModelLabel(modelId, models)}
+    </option>)}
+  </select>;
+}
+
+export function CompanionConfiguration({
   companion,
   models,
   soulOpen,
@@ -296,11 +313,43 @@ function CompanionConfiguration({
   soulOpen: boolean;
   onToggleSoul: (open: boolean) => void;
 }) {
+  const queryClient = useQueryClient();
+  const selectId = useId();
+  const [saving, setSaving] = useState(false);
+  const [notice, setNotice] = useState("");
+  const [error, setError] = useState("");
+  const current = companion.model.preferredId;
+  const original = companions.find((item) => item.id === companion.id)?.model.preferredId;
+  const save = async (modelId: string) => {
+    setSaving(true);
+    setNotice("");
+    setError("");
+    try {
+      const result = await api.setCompanionModel({ companion_id: companion.id, model_id: modelId });
+      if (result.error) {
+        setError(result.error);
+        return;
+      }
+      await queryClient.invalidateQueries({ queryKey: ["custom-companions"] });
+      setNotice(`Your next message will use ${displayModelLabel(modelId, models)}.`);
+    } catch {
+      setError("Could not save the model. Please try again.");
+    } finally {
+      setSaving(false);
+    }
+  };
   return <>
     <dl className="companion-configuration">
-      <div><dt>Preferred model</dt><dd>{displayModelLabel(companion.model.preferredId, models)}</dd></div>
+      <div><dt><label htmlFor={selectId}>Preferred model</label></dt><dd>
+        <CompanionModelSelect id={selectId} models={models} value={current}
+          disabled={saving || !models?.length} onChange={(id) => void save(id)} />
+      </dd></div>
       <div><dt>Effort</dt><dd>{companion.effort === "xhigh" ? "Extra high" : companion.effort}</dd></div>
     </dl>
+    {original && original !== current && <button type="button" className="companion-model-reset"
+      disabled={saving || !models?.length} onClick={() => void save(original)}>Reset to default</button>}
+    {(saving || notice) && <p className="companion-model-note" role="status">{saving ? "Saving model…" : notice}</p>}
+    {error && <p className="companion-model-note" role="alert">{error}</p>}
     <CompanionMusicSection companion={companion} />
     <details
       className="companion-soul"

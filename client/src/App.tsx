@@ -20,7 +20,7 @@ import {
 import { CUSTOM_COMPANION_LIMIT } from "./companionCustom";
 import { CompanionMenu } from "./CompanionMenu";
 import { CompanionAccessNotice } from "./CompanionAccess";
-import { companionModelAccess, orderCompanionsByAccess } from "../../server/src/companionModels";
+import { companionModelAccess, computeCompanionStats, orderCompanionsByAccess } from "../../server/src/companionModels";
 import { displayModelLabel } from "./modelLabel";
 import { TranscriptCompanion } from "./TranscriptCompanion";
 import { CompanionTunedBadge, completeSpotifyOAuthInBrowser, useSpotifyCompanionVolumeSync } from "./SpotifyMusic";
@@ -2255,7 +2255,15 @@ export function App() {
     [companionStatisticsQuery.data],
   );
   registerCustomCompanionArtwork(customCompanions);
-  const allCompanions = useMemo<Companion[]>(() => [...companions, ...customCompanions], [customCompanions]);
+  const allCompanions = useMemo<Companion[]>(() => {
+    const builtins = companions.map((item) => {
+      const override = customCompanionsQuery.data?.overrides.find((row) => row.companionId === item.id);
+      if (!override) return item;
+      return { ...item, model: { ...item.model, preferredId: override.modelId },
+        stats: computeCompanionStats(override.modelId, item.effort) };
+    });
+    return [...builtins, ...customCompanions];
+  }, [customCompanions, customCompanionsQuery.data]);
   const projectsQuery = useQuery({
     queryKey: ["code-projects"],
     queryFn: () => api.listProjects({}),
@@ -2931,6 +2939,7 @@ export function App() {
       setCreateError(null);
       setMobileListOpen(true);
       queryClient.setQueryData<typeof customCompanionsQuery.data>(["custom-companions"], (current) => current && ({
+        ...current,
         companions: current.companions.filter((companion) => companion.id !== id),
       }));
       void queryClient.invalidateQueries({ queryKey: ["custom-companions"] });
@@ -3044,7 +3053,8 @@ export function App() {
   const storedPreference = selectedSession ?? (detailSession?.id === selectedId ? detailSession : null);
   const companionEffort = EFFORT_OPTIONS.find((option) => option.value === selectedCompanion?.effort)?.value;
   const effort = storedPreference?.reasoning_effort ?? companionEffort ?? "high";
-  const detailModelId = storedPreference?.model_id ?? "";
+  const detailModelId = allCompanions.find((item) => item.name === detailAgentName)?.model.preferredId
+    ?? storedPreference?.model_id ?? "";
   const detailModelAccess = companionModelAccess({ model: { preferredId: detailModelId,
     ifUnavailable: "unavailable" } }, accessibleModels);
   const detailModelBlocked = detailModelAccess.status !== "ready";
@@ -5532,7 +5542,8 @@ export function App() {
                     <div className="chat-floating-toolbar" role="group" aria-label="Chat controls">
                       <button type="button" className="mobile-back-button" aria-label="Back to companions"
                         onClick={() => setMobileListOpen(true)}><BackIcon /></button>
-                      <TranscriptCompanion name={startingDraft.draft.companionName} active starting activity="Starting"
+                      <TranscriptCompanion name={startingDraft.draft.companionName}
+                        companion={allCompanions.find((item) => item.id === startingDraft.draft.companionId)} active starting activity="Starting"
                         models={accessibleModels}
                         connecting={connectionLost || pilotUnavailable}
                         visible={!isNarrow || !mobileListOpen} />

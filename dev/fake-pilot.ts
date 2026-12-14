@@ -2823,8 +2823,10 @@ Bun.serve({
     if (sub === "/turns" && req.method === "POST") {
       if (ADMIT_DELAY_MS > 0) await sleep(ADMIT_DELAY_MS);
       if (session.openTurn) return json(409, { error: "turn already running" });
-      const modelId = String(body.modelId ?? session.modelId);
-      if (!MODELS.some((model) => model.modelId === modelId)) {
+      const modelId = body.modelId === "pi-default"
+        ? MODELS.find((model) => model.isDefault)?.modelId
+        : String(body.modelId ?? session.modelId);
+      if (!modelId || !MODELS.some((model) => model.modelId === modelId)) {
         return json(403, { error: "Model is not available.", code: "model_unavailable" });
       }
       const modelSwitched = modelId !== session.modelId;

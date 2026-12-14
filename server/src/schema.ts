@@ -61,6 +61,12 @@ export const sessions = sqliteTable("sessions", {
     .default("high"),
 });
 
+// Built-ins live in the catalog; custom companions store their own model.
+export const companionModelOverrides = sqliteTable("companion_model_overrides", {
+  companionId: text("companion_id").primaryKey(),
+  modelId: text("model_id").notNull(),
+});
+
 export const customCompanions = sqliteTable("custom_companions", {
   id: text("id").primaryKey(),
   name: text("name").notNull(),
