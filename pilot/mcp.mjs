@@ -1,6 +1,8 @@
 // Session-scoped Code Space MCP tools for Pi companions. The pilot mints
 // a distinct loopback URL per worker and binds calls to that companion.
 import { GITHUB_TOOLS, isGitHubTool } from "./githubTools.mjs";
+import { GOOGLE_TOOLS, isGoogleTool } from "./googleTools.mjs";
+import { GOOGLE_NOT_CONNECTED } from "./google.mjs";
 import { capturePreviewScreenshot } from "./preview.mjs";
 
 const MCP_SERVER_NAME = "code-space";
@@ -120,6 +122,7 @@ export const MCP_TOOLS = [
       additionalProperties: false,
     },
   },
+  ...GOOGLE_TOOLS,
 ];
 
 const ok = (id, result) => ({ jsonrpc: "2.0", id, result });
@@ -130,7 +133,8 @@ const toolText = (text, isError = false) => ({ content: [{ type: "text", text }]
  * Handle one JSON-RPC message (or batch) for the agent behind `token`.
  * `deps`: { agentForToken(token) -> entry|undefined, listAgents(entry) -> string,
  *           sendMessage(entry, to, text) -> Promise<{ok, error?, to?, queued?}>,
- *           github?: { enabled() -> boolean, call(entry, name, args) -> Promise<{text, isError?}> } }.
+ *           github?: { enabled() -> boolean, call(entry, name, args) -> Promise<{text, isError?}> },
+ *           google?: { call(entry, name, args) -> Promise<{text, isError?}> } }.
  * Returns the response body (object/array) or null for notification-only input.
  */
 export async function handleMcpRequest(token, message, deps) {
@@ -195,6 +199,11 @@ export async function handleMcpRequest(token, message, deps) {
       const result = await deps.askUserRichForm(entry, args);
       if (!result.ok) return ok(id, toolText(result.error ?? "AskUserRichForm failed.", true));
       return ok(id, toolText(result.text));
+    }
+    if (isGoogleTool(name)) {
+      if (!deps.google) return ok(id, toolText(GOOGLE_NOT_CONNECTED, true));
+      const result = await deps.google.call(entry, name, args);
+      return ok(id, toolText(result.text, result.isError === true));
     }
     if (isGitHubTool(name)) {
       if (!deps.github) return ok(id, toolText("GitHub tools aren't available in this Code Space.", true));

@@ -391,6 +391,42 @@ repository there for `pilot/install.sh`; never transfer pilot state,
 If an artifact action or build fails, report the exact step and retain all
 state. Do not say "published" until the builder confirms a successful submit.
 
+### Optional: connect Google Drive, Docs and Slides
+
+This is user setup, not an installer credential. The user should sign in to
+[Google Cloud Console](https://console.cloud.google.com/) and do the following:
+
+1. Create or select a Google Cloud project. Under **APIs & Services → Library**,
+   enable **Google Drive API**, **Google Docs API**, and **Google Slides API**.
+2. Under **Google Auth Platform**, configure the OAuth consent screen (branding,
+   audience and contact information). For an External app, **publish the consent
+   screen to Production** under **Audience**. Refresh tokens from an External
+   app in **Testing** mode expire after **7 days**, so the user would need to
+   reconnect weekly. Google may require additional verification for restricted
+   scopes, and Workspace administrators may restrict which apps can connect.
+3. Under **Data Access**, add the following OAuth scopes:
+   - `https://www.googleapis.com/auth/drive`
+   - `https://www.googleapis.com/auth/documents`
+   - `https://www.googleapis.com/auth/presentations`
+
+   Full Drive access is intentional: the narrower `drive.file` scope cannot
+   find and read the user's existing files. Connect only if you want companions
+   to have that read/write access.
+4. Under **Clients**, create a **Web application** OAuth client. Add exactly
+   `https://github.com/dreveman/muse-code-space` under **Authorized redirect URIs**
+   (no trailing slash).
+5. From the Code Space **Welcome** page, choose **Connect Google**. Paste the
+   client ID and client secret **only** into that dialog — never into chat or
+   the repository. Open **Authorize in Google**, approve all three permissions,
+   and copy the final URL (or its authorization code) back into the dialog.
+   Select **Complete setup**. Keep Code Space open until setup completes.
+
+The pilot stores the client ID, client secret and refresh token in a host-local
+`google.json` config at mode `0600`; access tokens are memory-only. Disconnect
+from the Welcome page to clear the pilot's credentials. To also revoke the
+app's authorization at Google, remove it from the Google Account's third-party
+connections. If Google expires or revokes the grant, use **Reconnect Google**.
+
 ## 3. Operate the user's Muse assistant alongside Code Space agents
 
 The user's Muse assistant is **not** a Code Space agent. The watchdog worker
