@@ -12,6 +12,7 @@ import { PreviewTabIcon } from "./PreviewPanel";
 import { sessionTaskTitle } from "./sessionList";
 import { SmartLogIcon } from "./SmartLogPanel";
 import { WelcomeSpotifyCard } from "./SpotifyMusic";
+import { WelcomeGoogleCard } from "./GoogleDrive";
 import {
   autoDismissProvidersCardOnce,
   DISMISSED_ITEMS_EVENT,
@@ -734,6 +735,7 @@ export function HomeWelcomeCard({
           if (companionCardNode) entries.push({ id: "companions", height: 186, preferredPane: "left", node: companionCardNode });
           // Spotify has higher priority than Tips and stacks under the Example card on desktop
           if (spotifyCardNode) entries.push({ id: "spotify", height: 112, preferredPane: "left", node: spotifyCardNode });
+          entries.push({ id: "google", height: 112, preferredPane: "left", node: <WelcomeGoogleCard key="google" /> });
           if (tipsCardNode) entries.push({ id: "tips", height: 280, preferredPane: "right", node: tipsCardNode });
 
           const canUseTwoPanes = stageSize.width >= 596 && entries.length >= 2;

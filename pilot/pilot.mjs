@@ -16,6 +16,8 @@ import { handleMcpRequest } from "./mcp.mjs";
 import { createGitHubToolset } from "./githubTools.mjs";
 import { runGithubAppSetup } from "./githubAppSetup.mjs";
 import { createSpotifyClient } from "./spotify.mjs";
+import { createGoogleClient } from "./google.mjs";
+import { createGoogleToolset } from "./googleTools.mjs";
 import { CLONE_MAX_DURATION_MS, CLONE_STALL_TIMEOUT_MS, cloneTimeoutReason, ensureRepoCloned, listGitHubRepos, parseGitCloneProgress, parseRepoInput, searchGitHubRepos } from "./repoSetup.mjs";
 import { readGitVcsStatus } from "./vcsSmartlog.mjs";
 import {
@@ -439,6 +441,8 @@ const GITHUB_BROKER_CONFIG = process.env.MUSE_CODE_SPACE_GITHUB_BROKER_CONFIG ??
 // client id + refresh token; install never creates or overwrites it.
 const SPOTIFY_CONFIG = process.env.MUSE_CODE_SPACE_SPOTIFY_CONFIG ?? `${HOME}/.config/muse-code-space-pilot/spotify.json`;
 const spotify = createSpotifyClient({ configFile: SPOTIFY_CONFIG, brokerCaFile: join(dirname(STATE_BASE), "github-broker-ca.pem") });
+const GOOGLE_CONFIG = process.env.MUSE_CODE_SPACE_GOOGLE_CONFIG ?? `${HOME}/.config/muse-code-space-pilot/google.json`;
+const google = createGoogleClient({ configFile: GOOGLE_CONFIG, brokerCaFile: join(dirname(STATE_BASE), "github-broker-ca.pem") });
 const GITHUB_BROKER_MODE = (process.env.MUSE_CODE_SPACE_GITHUB_BROKER_URL ?? "").trim().toLowerCase();
 const GITHUB_DISCONNECTED = ["0", "false", "off", "disconnected", "disabled"].includes(GITHUB_BROKER_MODE);
 const GITHUB_SENTINEL = "broker-provided-sentinel";
@@ -1021,6 +1025,7 @@ const mcpDeps = {
     return richInputs.request(self, args);
   },
   github: githubToolset,
+  google: createGoogleToolset(google),
 };
 
 // Permanently forget a session: registry entry, alias, buffers and the
@@ -1544,6 +1549,28 @@ const server = createServer(async (req, res) => {
           return json(res, 200, { brokerDone: true, appDone: false, appRequested: true });
         }
         return json(res, 400, { error: "Unknown setup step.", code: "invalid_github_setup_step" });
+      }
+    }
+    // Google OAuth is pilot-only. Status and setup responses never include tokens or the client secret.
+    if (path === "/google/status" && req.method === "GET") return json(res, 200, await google.status());
+    if (path === "/google/setup/start" || path === "/google/setup/complete" || path === "/google/disconnect") {
+      if (req.method !== "POST") return json(res, 405, { error: "Expected POST." });
+      if (path === "/google/disconnect") {
+        try { return json(res, 200, google.disconnect()); }
+        catch { return json(res, 500, { error: "Could not remove the Google connection." }); }
+      }
+      const body = await readBody(req).catch(() => null);
+      const fields = path === "/google/setup/start" ? ["client_id", "client_secret"] : ["code", "state"];
+      if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).some((key) => !fields.includes(key))) {
+        return json(res, 400, { error: `Expected a Google setup object with ${fields.join(" and ")}.` });
+      }
+      try {
+        const result = path === "/google/setup/start"
+          ? await google.startSetup({ clientId: body.client_id, clientSecret: body.client_secret })
+          : await google.completeSetup({ code: body.code, state: body.state });
+        return json(res, 200, result);
+      } catch (error) {
+        return json(res, 400, { error: error.message, code: "google_setup_invalid" });
       }
     }
     // Spotify companion music (spotify.mjs). Loopback only, like every

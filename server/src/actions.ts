@@ -1604,6 +1604,83 @@ export const Actions = {
     },
   }),
 
+  // --- Google Drive, Docs and Slides (pilot-owned OAuth) ------------------
+
+  getGoogleStatus: defineAction({
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), connected: z.boolean(), reconnect_needed: z.boolean(), error: z.string().nullable() }),
+    privileged: [privileged.resolvePilotUrl],
+    async handler(ctx) {
+      try {
+        const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
+        const res = await pilotRequest(baseUrl, "/google/status", { method: "GET" },
+          z.object({ connected: z.boolean(), reconnect_needed: z.boolean() }), 20_000);
+        return { ok: true, ...res, error: null };
+      } catch (error) {
+        return { ok: false, connected: false, reconnect_needed: false, error: pilotRequestErrorText(error) };
+      }
+    },
+  }),
+
+  startGoogleSetup: defineAction({
+    request: z.object({
+      client_id: z.string().trim().regex(/^[A-Za-z0-9._-]{1,200}$/, "Enter the Google OAuth Client ID."),
+      client_secret: z.string().trim().regex(/^[A-Za-z0-9._~-]{1,512}$/, "Enter the Google OAuth Client Secret."),
+    }).strict(),
+    response: z.object({ ok: z.boolean(), auth_url: z.string().nullable(), state: z.string().nullable(), error: z.string().nullable() }),
+    privileged: [privileged.resolvePilotUrl],
+    async handler(ctx, args) {
+      const denied = terminalAccessError(ctx.viewer);
+      if (denied) return { ok: false, auth_url: null, state: null, error: denied };
+      try {
+        const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
+        const res = await pilotRequest(baseUrl, "/google/setup/start", { method: "POST", body: JSON.stringify(args) },
+          z.object({ auth_url: z.string(), state: z.string() }));
+        return { ok: true, ...res, error: null };
+      } catch (error) {
+        return { ok: false, auth_url: null, state: null, error: pilotRequestErrorText(error) };
+      }
+    },
+  }),
+
+  completeGoogleSetup: defineAction({
+    request: z.object({ code: z.string().trim().min(1).max(8192), state: z.string().regex(/^[A-Za-z0-9_-]{22}$/) }).strict(),
+    response: z.object({ ok: z.boolean(), connected: z.boolean(), error: z.string().nullable() }),
+    privileged: [privileged.resolvePilotUrl],
+    async handler(ctx, args) {
+      const denied = terminalAccessError(ctx.viewer);
+      if (denied) return { ok: false, connected: false, error: denied };
+      try {
+        const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
+        const res = await pilotRequest(baseUrl, "/google/setup/complete", { method: "POST", body: JSON.stringify(args) },
+          z.object({ connected: z.boolean() }), 60_000);
+        ctx.invalidateQueries({ queryKey: ["google-status"] });
+        return { ok: true, connected: res.connected, error: null };
+      } catch (error) {
+        return { ok: false, connected: false, error: pilotRequestErrorText(error) };
+      }
+    },
+  }),
+
+  disconnectGoogle: defineAction({
+    request: z.object({}),
+    response: z.object({ ok: z.boolean(), connected: z.boolean(), error: z.string().nullable() }),
+    privileged: [privileged.resolvePilotUrl],
+    async handler(ctx) {
+      const denied = terminalAccessError(ctx.viewer);
+      if (denied) return { ok: false, connected: true, error: denied };
+      try {
+        const { baseUrl } = await ctx.executePrivileged(privileged.resolvePilotUrl, {});
+        const res = await pilotRequest(baseUrl, "/google/disconnect", { method: "POST", body: JSON.stringify({}) },
+          z.object({ connected: z.boolean() }));
+        ctx.invalidateQueries({ queryKey: ["google-status"] });
+        return { ok: true, connected: res.connected, error: null };
+      } catch (error) {
+        return { ok: false, connected: true, error: pilotRequestErrorText(error) };
+      }
+    },
+  }),
+
   // --- Spotify companion music -------------------------------------------
   // The client never supplies a playlist URI and never sees a token: the
   // server resolves URIs from companions/catalog.json by companion ID and
