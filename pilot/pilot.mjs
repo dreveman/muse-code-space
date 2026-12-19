@@ -2,6 +2,7 @@
 import { PiRpc, piModelId } from "./pi-rpc.mjs";
 import { PiSession } from "./pi-session.mjs";
 import { createRichInputs } from "./rich-inputs.mjs";
+import { buildPromptInput, validatePromptAttachments } from "./promptAttachments.mjs";
 import { readVmModelPolicy, readyVmProviders, verifyVmCredential, vmPiArgs, vmProviderForModel } from "./pi-vm-policy.mjs";
 import { createServer } from "node:http";
 import { get as httpsGet, request as httpsRequest } from "node:https";
@@ -1109,33 +1110,6 @@ function readBody(req) {
   });
 }
 
-function buildTurnInputParts(text, attachments) {
-  const parts = [];
-  if (typeof text === "string" && text.length > 0) {
-    parts.push({ type: "text", text });
-  }
-  if (Array.isArray(attachments)) {
-    for (const att of attachments) {
-      if (
-        att &&
-        typeof att.mediaType === "string" &&
-        /^image\/[a-z0-9.+-]+$/i.test(att.mediaType) &&
-        typeof att.base64Data === "string" &&
-        att.base64Data.length > 0
-      ) {
-        parts.push({
-          type: "image",
-          mediaType: att.mediaType,
-          base64Data: att.base64Data,
-        });
-      }
-    }
-  }
-  if (parts.length === 0) {
-    parts.push({ type: "text", text: "" });
-  }
-  return parts;
-}
 // Terminals for the UI (shells in session workspaces on this host).
 const terminals = createTerminalManager({ log, envExtras: () => githubSessionEnv() });
 const previewWs = createPreviewWsManager();
@@ -1181,6 +1155,9 @@ async function createPilotSession(body) {
 }
 
 async function createPilotSessionInner(body, appSessionId) {
+  let attachments;
+  try { attachments = validatePromptAttachments(body.attachments); }
+  catch (error) { return { code: 400, body: { error: error.message, code: "invalid_attachments" } }; }
   let entry = appSessionId
     ? [...sessions.values()].find((candidate) => candidate.meta?.appSessionId === appSessionId)
     : undefined;
@@ -1285,10 +1262,12 @@ async function createPilotSessionInner(body, appSessionId) {
     broadcast(id, { type: "session_started", meta });
   }
   if (body.prompt && !entry.meta.initialTurnId) {
+    let prepared;
     try {
       const firstText = entry.meta.name ? `${agentPreamble(entry.meta.name, entry.meta.soul, entry.meta.projectBriefing)}\n\n---\n\n${body.prompt}` : body.prompt;
+      prepared = buildPromptInput(firstText, attachments, entry.meta.workspaceRoot);
       await entry.session.sendUserTurn({
-        input: buildTurnInputParts(firstText, body.attachments),
+        input: prepared.input,
         reasoningEffort: body.reasoningEffort,
         // Save the idempotency key before sending work across the process
         // boundary. A lost response must not repeat the first prompt.
@@ -1299,6 +1278,7 @@ async function createPilotSessionInner(body, appSessionId) {
       });
     } catch (e) {
       if (!e.admissionUnknown) {
+        prepared?.discard();
         entry.meta.initialTurnId = null;
         saveRegistry();
         const error = String(e?.message ?? e).slice(0, 500);
@@ -1978,12 +1958,16 @@ const server = createServer(async (req, res) => {
     if (req.method === "POST" && mTurn) {
       const body = await readBody(req);
       if (typeof body.text !== "string" || !body.text.trim()) return json(res, 400, { error: "text required", code: "bad_request" });
+      let attachments;
+      try { attachments = validatePromptAttachments(body.attachments); }
+      catch (error) { return json(res, 400, { error: error.message, code: "invalid_attachments" }); }
       const entry = await getEntry(decodeURIComponent(mTurn[1]));
       if (!entry) return json(res, 404, { error: "unknown or unavailable session", code: "unknown_session" });
       const seed = pendingSeeds.get(entry.logId);
       const text = (seed ? seed + "\n\n---\n\n" : "") + annotateAgentMention(body.text, entry);
       const t0 = Date.now();
       const previousModelId = entry.meta.modelId;
+      let prepared;
       try {
         let modelId = body.modelId || undefined;
         if (modelId === "pi-default") {
@@ -1991,12 +1975,16 @@ const server = createServer(async (req, res) => {
           modelId = models.find((m) => m.isDefault)?.modelId;
           if (!modelId) throw new Error("No default model is configured.");
         }
-        const turn = await entry.session.sendUserTurn({ input: buildTurnInputParts(text, body.attachments),
+        prepared = buildPromptInput(text, attachments, entry.meta.workspaceRoot);
+        const turn = await entry.session.sendUserTurn({ input: prepared.input,
           ifBusy: body.ifBusy ?? "queue", modelId, reasoningEffort: body.reasoningEffort });
         if (seed && pendingSeeds.get(entry.logId) === seed) pendingSeeds.delete(entry.logId);
         return json(res, 200, { turnId: turn.turnId, admitMs: Date.now() - t0,
           modelSwitched: previousModelId !== entry.meta.modelId, modelId: entry.meta.modelId });
-      } catch (error) { return json(res, 400, { error: String(error.message).slice(0, 500), code: "turn_rejected" }); }
+      } catch (error) {
+        if (!error.admissionUnknown) prepared?.discard();
+        return json(res, 400, { error: String(error.message).slice(0, 500), code: "turn_rejected" });
+      }
     }
 
     // JSON poll endpoint for the worker (request/response actions can't hold SSE).

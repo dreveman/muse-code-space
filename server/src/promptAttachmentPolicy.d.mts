@@ -1,0 +1,10 @@
+export const MAX_PROMPT_FILES: number;
+export const MAX_PROMPT_FILE_BYTES: number;
+export const MAX_PROMPT_TOTAL_BYTES: number;
+export const MAX_PROMPT_FILE_BASE64: number;
+export const FILE_MIME_PATTERN: RegExp;
+export const FILE_NAME_PATTERN: RegExp;
+export const INLINE_IMAGE_PATTERN: RegExp;
+export function promptBase64Bytes(value: unknown): number;
+export function promptFileMediaType(value: unknown): string;
+export function isInlinePromptImage(mediaType: string, bytes: number): boolean;
