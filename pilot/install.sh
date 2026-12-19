@@ -69,13 +69,13 @@ mkdir -p "$RUNTIME/state"
 # the modules in the repo — a hardcoded list previously omitted
 # githubTools.mjs and prMonitor.mjs and crash-looped the deployed pilot.
 # Test modules are excluded (the runtime carries only the two named below),
-# and assistant-avatar.mjs is deployed from server/src by the copy after
-# this loop, not from the pilot-local file.
+# and shared modules are deployed from server/src by the copies after
+# this loop, not from the pilot-local re-exports.
 shopt -s nullglob
 for path in "$REPO_DIR"/*.mjs; do
   f="$(basename "$path")"
   case "$f" in
-    *.test.mjs|assistant-avatar.mjs) continue ;;
+    *.test.mjs|assistant-avatar.mjs|promptAttachmentPolicy.mjs) continue ;;
   esac
   cp "$path" "$RUNTIME/$f" || fail "copy $f"
 done
@@ -84,6 +84,7 @@ for f in pty_bridge.py pi-companion.ts check_pi_vm_credential.py fetch_pi_vm_cre
   cp "$REPO_DIR/$f" "$RUNTIME/$f" || fail "copy $f"
 done
 cp "$REPO_DIR/../server/src/assistantAvatar.mjs" "$RUNTIME/assistant-avatar.mjs" || fail "copy shared avatar validator"
+cp "$REPO_DIR/../server/src/promptAttachmentPolicy.mjs" "$RUNTIME/promptAttachmentPolicy.mjs" || fail "copy shared prompt attachment policy"
 # Remove the old bash fallback; agent messaging now requires per-session MCP.
 rm -f "$RUNTIME/bin/code-agents"
 rmdir "$RUNTIME/bin" 2>/dev/null || true

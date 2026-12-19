@@ -21,6 +21,7 @@ import { isGeneratedWorkspaceRoot, shortWorkspaceToken } from "./generatedWorksp
 import { countsAsUnread } from "./transcriptVisibility";
 import { parseToolDetails, toolDetailsFromItem, type ToolDetails } from "./toolDetails";
 import { ownedArtifactPaths } from "./ownedArtifacts";
+import { FILE_MIME_PATTERN, FILE_NAME_PATTERN, MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_TOTAL_BYTES, MAX_PROMPT_FILE_BASE64, isInlinePromptImage, promptBase64Bytes } from "./promptAttachmentPolicy.mjs";
 import { ownedPullRequestsFromEvents } from "./ownedPullRequests";
 import { resolveCompanionPlaylist } from "./companionMusic";
 import {
@@ -109,7 +110,7 @@ const sessionResponseSchema = z.object({
 const userAttachmentResponseSchema = z.object({
   name: z.string(),
   mediaType: z.string(),
-  dataUrl: z.string(),
+  dataUrl: z.string().optional(),
 });
 
 function serializeUserAttachments(attachments: readonly PilotAttachmentInput[] | undefined): string | null {
@@ -118,19 +119,20 @@ function serializeUserAttachments(attachments: readonly PilotAttachmentInput[] |
     attachments.map((att) => ({
       name: att.name,
       mediaType: att.mediaType,
-      dataUrl: `data:${att.mediaType};base64,${att.base64Data}`,
+      ...(isInlinePromptImage(att.mediaType, att.base64Data.length) ? { dataUrl: `data:${att.mediaType};base64,${att.base64Data}` } : {}),
     })),
   );
 }
 
-function parseUserAttachments(raw: string | null): Array<{ name: string; mediaType: string; dataUrl: string }> | undefined {
+function parseUserAttachments(raw: string | null): Array<z.infer<typeof userAttachmentResponseSchema>> | undefined {
   if (!raw) return undefined;
   try {
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return undefined;
     const valid = parsed.filter(
-      (item): item is { name: string; mediaType: string; dataUrl: string } =>
-        Boolean(item && typeof item.name === "string" && typeof item.mediaType === "string" && typeof item.dataUrl === "string"),
+      (item): item is z.infer<typeof userAttachmentResponseSchema> =>
+        Boolean(item && typeof item.name === "string" && typeof item.mediaType === "string" &&
+          (item.dataUrl === undefined || typeof item.dataUrl === "string")),
     );
     return valid.length > 0 ? valid : undefined;
   } catch {
@@ -473,11 +475,20 @@ type PilotTurnBody = {
   attachments?: readonly PilotAttachmentInput[];
 };
 
-const attachmentInputSchema = z.object({
-  name: z.string().trim().min(1).max(260),
-  mediaType: z.string().trim().regex(/^image\/[a-z0-9.+-]+$/i),
-  base64Data: z.string().min(1).max(15_000_000),
-});
+const promptAttachmentsSchema = z.array(z.object({
+  name: z.string().trim().regex(FILE_NAME_PATTERN, "Invalid attachment name."),
+  mediaType: z.string().trim().max(200).regex(FILE_MIME_PATTERN, "Invalid attachment media type."),
+  base64Data: z.string().max(MAX_PROMPT_FILE_BASE64),
+})).max(MAX_PROMPT_FILES).superRefine((files, ctx) => {
+  let total = 0;
+  for (const [index, file] of files.entries()) {
+    const bytes = promptBase64Bytes(file.base64Data);
+    if (bytes < 0 || bytes > MAX_PROMPT_FILE_BYTES) {
+      ctx.addIssue({ code: "custom", path: [index, "base64Data"], message: "Expected a base64 file of at most 10 MiB." });
+    } else total += bytes;
+  }
+  if (total > MAX_PROMPT_TOTAL_BYTES) ctx.addIssue({ code: "custom", message: "Prompt attachments may total at most 16 MiB." });
+}).optional();
 
 
 function pilotErrorText(error: unknown): string {
@@ -3982,7 +3993,7 @@ export const Actions = {
         name: z.string().trim().min(1).max(100),
         email: z.string().trim().min(3).max(200),
       }).nullable().optional(),
-      attachments: z.array(attachmentInputSchema).max(8).optional(),
+      attachments: promptAttachmentsSchema,
     }).strict(),
     response: createSessionResponseSchema,
     privileged: [privileged.resolvePilotUrl],
@@ -4477,7 +4488,7 @@ export const Actions = {
     request: z.object({
       session_id: z.string().min(1).max(200),
       content: z.string().trim().min(1).max(20000),
-      attachments: z.array(attachmentInputSchema).max(8).optional(),
+      attachments: promptAttachmentsSchema,
     }).strict(),
     response: z.object({
       ok: z.boolean(),
@@ -4575,7 +4586,7 @@ export const Actions = {
       // "Resume & send" from a past session: an archived session is restored
       // as part of the same request, only once the new turn is accepted.
       resume: z.boolean().optional(),
-      attachments: z.array(attachmentInputSchema).max(8).optional(),
+      attachments: promptAttachmentsSchema,
     }).strict(),
     response: createSessionResponseSchema,
     privileged: [privileged.resolvePilotUrl],

@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -94,7 +94,12 @@ test("Pi pilot: catalog, durable turns, queue, controls, and clean Muse state bo
   assert.equal(models[0].isDefault, true);
   const invalid = await request("/sessions", { workspaceName: "bad-model", modelId: "provider-invalid/shared/name" });
   assert.equal(invalid.status, 422);
-  const start = { workspaceName: "app-id", prompt: "remember", reasoningEffort: "xhigh" };
+  const notebook = { name: "notes.csv", mediaType: "text/csv", base64Data: Buffer.from("kind,count\npear,2\n").toString("base64") };
+  const invalidAttachments = await request("/sessions", { workspaceName: "bad-files", prompt: "test", attachments: [{ ...notebook, base64Data: "!" }] });
+  assert.equal(invalidAttachments.status, 400);
+  assert.equal(invalidAttachments.body.code, "invalid_attachments");
+  assert.deepEqual(await api("/sessions"), []);
+  const start = { workspaceName: "app-id", prompt: "remember", reasoningEffort: "xhigh", attachments: [notebook] };
   const [created, retry] = await Promise.all([api("/sessions", start), api("/sessions", start)]);
   assert.deepEqual(retry, created);
   assert.equal(created.modelId, models[0].modelId);
@@ -105,8 +110,15 @@ test("Pi pilot: catalog, durable turns, queue, controls, and clean Muse state bo
     return data.events.some((e) => e.turnId === turnId && ["turn_completed", "turn_error"].includes(e.type)) && data;
   }, `turn ${turnId}`);
   const first = await terminal(created.turnId);
-  assert.equal(first.events.filter((e) => e.item?.kind === "userMessage").length, 1);
-  assert.ok(first.events.some((e) => e.item?.text === "provider-two: remember\u2028done" && e.item.status === "completed"));
+  const firstPrompts = first.events.filter((e) => e.item?.kind === "userMessage");
+  assert.equal(firstPrompts.length, 1);
+  const firstPrompt = firstPrompts[0].item.text;
+  assert.match(firstPrompt, /^remember\nAttached files/);
+  const [attachmentRef] = firstPrompt.split("\n").slice(-1).map((line) => JSON.parse(line));
+  assert.equal(attachmentRef.name, notebook.name);
+  const { workspaceRoot } = JSON.parse(readFileSync(join(state, "pi-v1", "sessions.json"), "utf8"))[created.sessionId];
+  assert.equal(readFileSync(join(workspaceRoot, attachmentRef.path), "utf8"), "kind,count\npear,2\n");
+  assert.ok(first.events.some((e) => e.item?.text === `provider-two: ${firstPrompt}\u2028done` && e.item.status === "completed"));
   assert.equal(first.hasOpenTurn, false);
 
   await stop();
@@ -116,8 +128,16 @@ test("Pi pilot: catalog, durable turns, queue, controls, and clean Muse state bo
   assert.equal(recalled.modelSwitched, true);
   assert.equal(recalled.modelId, models[1].modelId);
   const afterRestart = await terminal(recalled.turnId, first.latestSeq);
-  assert.ok(afterRestart.events.some((e) => e.item?.text === "remember" && e.item.kind === "agentMessage"));
+  assert.ok(afterRestart.events.some((e) => e.item?.text === firstPrompt && e.item.kind === "agentMessage"));
   assert.ok(afterRestart.events.every((e) => e.seq > first.latestSeq));
+
+  const binary = { name: "unknown.dat", mediaType: "application/octet-stream", base64Data: "AP8=" };
+  const withFile = await api(`${path}/turns`, { text: "[Attachment]", attachments: [binary] });
+  const fileEvents = await terminal(withFile.turnId, afterRestart.latestSeq);
+  const filePrompt = fileEvents.events.find((e) => e.item?.kind === "userMessage").item.text;
+  const fileRef = JSON.parse(filePrompt.split("\n").at(-1));
+  assert.equal(fileRef.name, binary.name);
+  assert.deepEqual(readFileSync(join(workspaceRoot, fileRef.path)), Buffer.from([0, 255]));
 
   const asking = await api(`${path}/turns`, { text: "ask" });
   await waitFor(async () => (await api(`${path}/user-inputs`)).inputs.length, "user input");

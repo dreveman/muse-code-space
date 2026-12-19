@@ -1,4 +1,5 @@
 import { SafeAreaTopScrim, fileToBase64 } from "@hatch/space-sdk/client";
+import { MAX_PROMPT_FILES, MAX_PROMPT_FILE_BYTES, MAX_PROMPT_TOTAL_BYTES, isInlinePromptImage, promptBase64Bytes, promptFileMediaType } from "../../server/src/promptAttachmentPolicy.mjs";
 import { keepPreviousData, useQuery, useQueryClient } from "@tanstack/react-query";
 import { createContext, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
 import { api, type ApiResponse } from "./api";
@@ -177,7 +178,7 @@ export type ComposerAttachment = {
   name: string;
   mediaType: string;
   base64Data: string;
-  previewUrl: string;
+  previewUrl?: string;
 };
 
 // The one prompt held while the connection is down; sent on reconnect.
@@ -200,12 +201,20 @@ type SendResult = { ok: true } | { ok: false; error: string; network: boolean; p
 function formatPromptWithAttachments(text: string, attachments: readonly ComposerAttachment[]): string {
   const trimmed = text.trim();
   if (trimmed) return trimmed;
-  return attachments.length > 0 ? "[Image]" : "";
+  return attachments.length > 0 ? "[Attachment]" : "";
 }
 
 function visibleUserPromptText(content: string, hasAttachments: boolean): string {
-  if (hasAttachments && content.trim() === "[Image]") return "";
+  if (hasAttachments && ["[Image]", "[Attachment]"].includes(content.trim())) return "";
   return displayOutput(stripStarterInstructions(content));
+}
+
+function attachmentBudgetError(attachments: readonly ComposerAttachment[]): string | null {
+  if (attachments.length > MAX_PROMPT_FILES) return "Attach at most 8 files per prompt.";
+  const sizes = attachments.map((item) => promptBase64Bytes(item.base64Data));
+  if (sizes.some((size) => size < 0 || size > MAX_PROMPT_FILE_BYTES)) return "Each attachment must be 10 MiB or smaller.";
+  if (sizes.reduce((sum, size) => sum + size, 0) > MAX_PROMPT_TOTAL_BYTES) return "Prompt attachments may total at most 16 MiB.";
+  return null;
 }
 
 const QUEUE_FULL_MESSAGE = "One message is already queued. It sends when the connection is back.";
@@ -1177,7 +1186,6 @@ function AttachmentButton({
       <input
         ref={fileInputRef}
         type="file"
-        accept="image/*"
         multiple
         hidden
         aria-hidden="true"
@@ -1198,25 +1206,23 @@ function ComposerAttachmentStrip({
 }: {
   attachments: readonly ComposerAttachment[];
   onRemove: (id: string) => void;
-  onAnnotate?: (att: ComposerAttachment) => void;
+  onAnnotate?: (att: ComposerAttachment & { previewUrl: string }) => void;
 }) {
   if (attachments.length === 0) return null;
   return (
-    <div className="composer-attachments" aria-label="Attached images">
-      {attachments.map((att) => (
-        <div key={att.id} className="composer-attachment-card">
-          <img
-            src={att.previewUrl}
-            alt={att.name}
-            className="composer-attachment-image"
-            onClick={() => onAnnotate?.(att)}
-            title={onAnnotate ? `Annotate ${att.name} in Scratchpad` : att.name}
-          />
-          {onAnnotate && (
+    <div className="composer-attachments" aria-label="Attached files">
+      {attachments.map((att) => {
+        const image = att.previewUrl ? { ...att, previewUrl: att.previewUrl } : null;
+        return <div key={att.id} className={`composer-attachment-card${image ? "" : " composer-attachment-file"}`}>
+          {image ? (
+            <img src={image.previewUrl} alt={att.name} className="composer-attachment-image"
+              onClick={() => onAnnotate?.(image)} title={onAnnotate ? `Annotate ${att.name} in Scratchpad` : att.name} />
+          ) : <span className="attachment-file-label" title={att.name}><AttachmentIcon /><span>{att.name}</span></span>}
+          {image && onAnnotate && (
             <button
               type="button"
               className="composer-attachment-annotate"
-              onClick={() => onAnnotate(att)}
+              onClick={() => onAnnotate(image)}
               aria-label={`Annotate ${att.name} in Scratchpad`}
               title={`Annotate ${att.name} in Scratchpad`}
             >
@@ -1234,8 +1240,8 @@ function ComposerAttachmentStrip({
               <path d="M2.5 2.5l7 7M9.5 2.5l-7 7" />
             </svg>
           </button>
-        </div>
-      ))}
+        </div>;
+      })}
     </div>
   );
 }
@@ -1251,8 +1257,12 @@ function MessageAttachments({
     <div className="message-attachments">
       {attachments.map((att, idx) => {
         const src = att.dataUrl ?? att.previewUrl;
-        if (!src) return null;
         const label = att.name || `Attachment ${idx + 1}`;
+        if (!src || !isSafeImageDataUri(src)) return (
+          <span key={`${att.name}-${idx}`} className="message-attachment-file attachment-file-label" title={label}>
+            <AttachmentIcon /><span>{label}</span>
+          </span>
+        );
         return (
           <span key={`${att.name}-${idx}`} className="annotatable-image-wrap">
             <button
@@ -1855,6 +1865,12 @@ export function App() {
   const [detailSplitWidth, setDetailSplitWidth] = useState(0);
   const [direction, setDirection] = useState("");
   const [attachments, setAttachments] = useState<ComposerAttachment[]>([]);
+  const attachmentsRef = useRef(attachments);
+  attachmentsRef.current = attachments;
+  const attachmentReadRef = useRef<symbol | null>(null);
+  const linkedFilesRef = useRef<{ sessionId: string; files: File[] } | null>(null);
+  const [readingAttachments, setReadingAttachments] = useState(false);
+  const [attachmentError, setAttachmentError] = useState<string | null>(null);
   const [composerFocused, setComposerFocused] = useState(false);
   const [caretPosition, setCaretPosition] = useState<number | null>(null);
   const [mentionIndex, setMentionIndex] = useState(0);
@@ -2529,23 +2545,54 @@ export function App() {
   }, [selectedId, sessions.length, draft?.id]);
 
   const addAttachmentFiles = useCallback(async (files: FileList | File[] | null) => {
-    if (!files || files.length === 0) return;
-    const picked = Array.from(files).filter((file) => /^image\/[a-z0-9.+-]+$/i.test(file.type) && file.size > 0 && file.size <= 10 * 1024 * 1024);
-    if (picked.length === 0) return;
-    const encoded = await Promise.all(
-      picked.map(async (file): Promise<ComposerAttachment> => {
-        const { dataBase64, mimeType } = await fileToBase64(file);
-        const mediaType = /^image\/[a-z0-9.+-]+$/i.test(mimeType) ? mimeType : (file.type || "image/png");
-        return {
-          id: randomUuid(),
-          name: file.name || "image.png",
-          mediaType,
-          base64Data: dataBase64,
-          previewUrl: `data:${mediaType};base64,${dataBase64}`,
-        };
-      }),
-    );
-    setAttachments((current) => [...current, ...encoded].slice(0, 8));
+    if (!files?.length || attachmentReadRef.current) return;
+    const sessionId = selectedIdRef.current;
+    const read = Symbol();
+    attachmentReadRef.current = read;
+    setReadingAttachments(true);
+    setAttachmentError(null);
+    const existing = attachmentsRef.current;
+    const encoded: ComposerAttachment[] = [];
+    let total = existing.reduce((sum, item) => sum + promptBase64Bytes(item.base64Data), 0);
+    let issue: string | null = null;
+    try {
+      for (const file of Array.from(files)) {
+        if (attachmentReadRef.current !== read || selectedIdRef.current !== sessionId) return;
+        if (existing.length + encoded.length >= MAX_PROMPT_FILES) {
+          issue ??= "Attach at most 8 files per prompt.";
+          break;
+        }
+        if (file.size > MAX_PROMPT_FILE_BYTES) {
+          issue ??= `${file.name}: each attachment must be 10 MiB or smaller.`;
+          continue;
+        }
+        if (total + file.size > MAX_PROMPT_TOTAL_BYTES) {
+          issue ??= "Prompt attachments may total at most 16 MiB.";
+          continue;
+        }
+        try {
+          const { dataBase64, mimeType } = await fileToBase64(file);
+          const mediaType = promptFileMediaType(mimeType);
+          const name = file.name.replace(/[\x00-\x1f\x7f/\\]/g, "_").trim().slice(0, 260) || "attachment";
+          encoded.push({
+            id: randomUuid(), name, mediaType, base64Data: dataBase64,
+            ...(isInlinePromptImage(mediaType, file.size) ? { previewUrl: `data:${mediaType};base64,${dataBase64}` } : {}),
+          });
+          total += file.size;
+        } catch {
+          issue ??= `Could not read ${file.name || "the attached file"}.`;
+        }
+      }
+      if (attachmentReadRef.current === read && selectedIdRef.current === sessionId) {
+        setAttachments((current) => [...current, ...encoded]);
+        setAttachmentError(issue);
+      }
+    } finally {
+      if (attachmentReadRef.current === read) {
+        attachmentReadRef.current = null;
+        setReadingAttachments(false);
+      }
+    }
   }, []);
 
   const removeAttachment = useCallback((id: string) => {
@@ -2582,7 +2629,14 @@ export function App() {
   useEffect(() => {
     const savedDraft = selectedId ? (sessionDraftTextRef.current.get(selectedId) ?? "") : "";
     setDirection(savedDraft);
+    attachmentReadRef.current = null;
+    setReadingAttachments(false);
+    setAttachmentError(null);
+    attachmentsRef.current = [];
     setAttachments([]);
+    const linkedFiles = linkedFilesRef.current;
+    linkedFilesRef.current = null;
+    if (linkedFiles && linkedFiles.sessionId === selectedId) void addAttachmentFiles(linkedFiles.files);
     setCaretPosition(null);
     promptHistoryStateRef.current = INITIAL_PROMPT_HISTORY_STATE;
     snappedSessionRef.current = null;
@@ -2604,7 +2658,7 @@ export function App() {
     setCompactingContext(false);
     setCompactError(null);
     voiceRecognitionRef.current?.stop();
-  }, [selectedId]);
+  }, [selectedId, addAttachmentFiles]);
   useLayoutEffect(() => {
     const composer = contextMenuWrapRef.current?.closest(".terminal-composer");
     if (!contextMenuOpen) return;
@@ -3673,7 +3727,7 @@ export function App() {
     const submittedAttachments = attachments;
     const formattedContent = formatPromptWithAttachments(content, submittedAttachments);
     // Archived sessions included: sending is how they're resumed.
-    if (!detailSession || handoffBusy || formattedContent.length === 0) return;
+    if (!detailSession || handoffBusy || attachmentReadRef.current || formattedContent.length === 0) return;
     if (detailModelBlocked) {
       setTakeoverError("Check model access or pick another companion before sending a message.");
       return;
@@ -3869,7 +3923,7 @@ export function App() {
                         attachments: queued.attachments.map((att) => ({
                           name: att.name,
                           mediaType: att.mediaType,
-                          dataUrl: att.previewUrl,
+                          ...(att.previewUrl ? { dataUrl: att.previewUrl } : {}),
                         })),
                       }
                     : {}),
@@ -3955,7 +4009,7 @@ export function App() {
 
   const submitDraft = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!draft || creating || firstMessageSendingRef.current || selectedModelBlocked || removeCompanionTarget) return;
+    if (!draft || creating || attachmentReadRef.current || firstMessageSendingRef.current || selectedModelBlocked || removeCompanionTarget) return;
     if (!availableCompanions.some((companion) => companion.id === draft.companionId)) {
       setCreateError("This companion is already on a task. Pick another companion.");
       return;
@@ -4377,19 +4431,12 @@ export function App() {
   }, [detailSession?.id, isNarrow]);
 
   const handleUpdateComposerAttachment = useCallback((attachmentId: string, payload: ScratchpadAttachmentPayload) => {
-    setAttachments((curr) =>
-      curr.map((att) =>
-        att.id === attachmentId
-          ? {
-              ...att,
-              name: payload.name,
-              mediaType: payload.mediaType,
-              base64Data: payload.base64Data,
-              previewUrl: payload.dataUrl,
-            }
-          : att,
-      ),
-    );
+    const next = attachmentsRef.current.map((att) => att.id === attachmentId ? {
+      ...att, name: payload.name, mediaType: payload.mediaType, base64Data: payload.base64Data, previewUrl: payload.dataUrl,
+    } : att);
+    const issue = attachmentReadRef.current ? "Wait for the selected files to finish loading." : attachmentBudgetError(next);
+    setAttachmentError(issue);
+    if (!issue) setAttachments(next);
     setDraftScratchpadOpen(false);
     if (isNarrow) setMobileSideOpen(false);
   }, [isNarrow]);
@@ -4400,16 +4447,12 @@ export function App() {
   }, [isNarrow]);
 
   const handleAttachScratchpadToComposer = useCallback((payload: ScratchpadAttachmentPayload) => {
-    setAttachments((curr) => [
-      ...curr,
-      {
-        id: randomUuid(),
-        name: payload.name,
-        mediaType: payload.mediaType,
-        base64Data: payload.base64Data,
-        previewUrl: payload.dataUrl,
-      },
-    ]);
+    const next = [...attachmentsRef.current, {
+      id: randomUuid(), name: payload.name, mediaType: payload.mediaType, base64Data: payload.base64Data, previewUrl: payload.dataUrl,
+    }];
+    const issue = attachmentReadRef.current ? "Wait for the selected files to finish loading." : attachmentBudgetError(next);
+    setAttachmentError(issue);
+    if (!issue) setAttachments(next);
     setDraftScratchpadOpen(false);
     if (isNarrow) setMobileSideOpen(false);
   }, [isNarrow]);
@@ -4827,6 +4870,8 @@ export function App() {
           onRemove={removeAttachment}
           onAnnotate={(att) => openScratchpadWithImage({ src: att.previewUrl, name: att.name, attachmentId: att.id })}
         />
+        {attachmentError && <p className="composer-attachment-status" role="alert">{attachmentError}</p>}
+        {readingAttachments && <p className="composer-attachment-status" role="status">Reading attachments…</p>}
         <label className="sr-only" htmlFor="draft-input">
           First message
         </label>
@@ -4893,7 +4938,7 @@ export function App() {
           <div className="composer-actions">
             <AttachmentButton
               onSelectFiles={(files) => { void addAttachmentFiles(files); }}
-              disabled={creating || startingDraft?.draft.id === selectedId || queuedPrompt?.kind === "draft"}
+              disabled={readingAttachments || creating || startingDraft?.draft.id === selectedId || queuedPrompt?.kind === "draft"}
             />
             <button
               type="button"
@@ -4910,7 +4955,7 @@ export function App() {
               className="composer-send"
               aria-label={creating ? "Sending message" : connectionLost ? "Queue first message" : "Send first message"}
               title={connectionLost ? "Offline — the message sends when the connection is back" : undefined}
-              disabled={selectedModelBlocked || creating || startingDraft?.draft.id === selectedId || (direction.trim().length === 0 && attachments.length === 0) || queuedPrompt?.kind === "draft" || (connectionLost && queuedPrompt !== null)}
+              disabled={readingAttachments || selectedModelBlocked || creating || startingDraft?.draft.id === selectedId || (direction.trim().length === 0 && attachments.length === 0) || queuedPrompt?.kind === "draft" || (connectionLost && queuedPrompt !== null)}
             >
               {creating ? <span className="send-spinner" aria-hidden="true" /> : <SendIcon />}
             </button>
@@ -5879,6 +5924,8 @@ export function App() {
                             onRemove={removeAttachment}
                             onAnnotate={(att) => openScratchpadWithImage({ src: att.previewUrl, name: att.name, attachmentId: att.id })}
                           />
+                          {attachmentError && <p className="composer-attachment-status" role="alert">{attachmentError}</p>}
+                          {readingAttachments && <p className="composer-attachment-status" role="status">Reading attachments…</p>}
                           <label className="sr-only" htmlFor="takeover-input">
                             Message Muse Code
                           </label>
@@ -6006,7 +6053,7 @@ export function App() {
                             <div className="composer-actions">
                               <AttachmentButton
                                 onSelectFiles={(files) => { void addAttachmentFiles(files); }}
-                                disabled={handoffBusy}
+                                disabled={readingAttachments || handoffBusy}
                               />
                               <button
                                 type="button"
@@ -6039,7 +6086,7 @@ export function App() {
                                   title={companionBusyElsewhere ? "Pick another companion before resuming this task" : promptConnectionLost
                                     ? "Offline — the message sends when the connection is back"
                                     : sessionPast ? "Restores this task to Active and sends the message" : undefined}
-                                  disabled={detailModelBlocked || companionBusyElsewhere || handoffBusy || pendingDirection !== null || (direction.trim().length === 0 && attachments.length === 0) || (connectionLost && queuedPrompt !== null)}
+                                  disabled={readingAttachments || detailModelBlocked || companionBusyElsewhere || handoffBusy || pendingDirection !== null || (direction.trim().length === 0 && attachments.length === 0) || (connectionLost && queuedPrompt !== null)}
                                 >
                                   {sessionPast && <span className="composer-send-label">Resume &amp; send</span>}
                                   <SendIcon />
@@ -6102,6 +6149,14 @@ export function App() {
                       sessionMenuActions={sessionMenuActions}
                       splitViewOptions={splitViewOptionsFor(activeLinkedPair.partnerId)}
                       onSelectSplitSession={(targetId) => linkConversations(activeLinkedPair.partnerId, targetId)}
+                      onSelectAttachmentFiles={(files) => {
+                        if (!files?.length) return;
+                        const sessionId = activeLinkedPair.partnerId;
+                        linkedFilesRef.current = { sessionId, files: Array.from(files) };
+                        setSelectedCompanionId(null);
+                        setSelectedId(sessionId);
+                        requestAnimationFrame(() => takeoverInputRef.current?.focus());
+                      }}
                       onFocusSession={(focusComposer = false) => {
                         const partnerId = activeLinkedPair.partnerId;
                         if (focusComposer) {
@@ -6403,6 +6458,7 @@ function LinkedConversationPane({
   splitViewOptions,
   onSelectSplitSession,
   onFocusSession,
+  onSelectAttachmentFiles,
   onOpenFile,
   onTogglePreview,
   onOpenTerminal,
@@ -6441,6 +6497,7 @@ function LinkedConversationPane({
   splitViewOptions: SplitViewOption[];
   onSelectSplitSession: (targetId: string | null) => void;
   onFocusSession: (focusComposer?: boolean) => void;
+  onSelectAttachmentFiles: (files: FileList | null) => void;
   onOpenFile: (path: string) => void;
   onTogglePreview: () => void;
   onOpenTerminal: () => void;
@@ -6956,7 +7013,7 @@ function LinkedConversationPane({
                 </span>
               </div>
               <div className="composer-actions">
-                <AttachmentButton onSelectFiles={() => onFocusSession(true)} />
+                <AttachmentButton onSelectFiles={onSelectAttachmentFiles} />
                 <button
                   type="button"
                   className="composer-icon voice-button"

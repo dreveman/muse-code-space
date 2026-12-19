@@ -118,6 +118,18 @@ Commits are always local `git commit` — the GitHub tools never create
 commits through the API (`github_create_pr` requires an already-pushed
 branch).
 
+## Prompt attachments
+
+Use the composer’s **Attach files** picker to send documents, archives, source
+files or other attachments with a prompt, or send attachments without any text.
+The limit is 8 files, 10 MiB per file, and 16 MiB total per prompt. PNG, JPEG,
+GIF and WebP keep the existing image preview and native Pi image input. Other
+files are saved byte-for-byte in the companion’s workspace under
+`.code-space/prompt-attachments/`. The companion gets their workspace-relative
+paths in the prompt and can open them with its file tools or shell. This does
+not imply built-in extraction for every format. The transcript shows filenames,
+and the staged files remain with the workspace rather than being committed to Git.
+
 ## Supervision
 
 Manage a systemd installation through systemctl; otherwise use the Pi

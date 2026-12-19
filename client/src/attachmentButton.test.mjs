@@ -1,5 +1,5 @@
 // The attachment affordance: every composer gets a paperclip button next
-// to the voice button that opens a native file picker for images.
+// to the voice button that opens a native file picker for arbitrary files.
 // Run: node --test client/src/attachmentButton.test.mjs
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -35,7 +35,7 @@ test("selected attachments render in the composer and are sent with the prompt",
   assert.ok(app.includes("attachments: serializedAttachments"), "attachments are passed to createSession / sendInput / continueSession");
 });
 
-test("attachment button opens a hidden image file picker", () => {
+test("attachment button opens an unrestricted hidden file picker", () => {
   assert.ok(
     /className="composer-icon attachment-button"/.test(app),
     "expected a composer-icon attachment-button",
@@ -45,10 +45,17 @@ test("attachment button opens a hidden image file picker", () => {
     /onClick=\{\(\) => fileInputRef\.current\?\.click\(\)\}/.test(app),
     "clicking the button must open the file picker",
   );
-  assert.ok(
-    /<input[^>]*type="file"[^>]*accept="image\/\*"[^>]*multiple[^>]*hidden/.test(app),
-    "expected a hidden file input accepting multiple images",
-  );
+  const picker = app.match(/<input[^>]*type="file"[^>]*multiple[^>]*hidden/)?.[0];
+  assert.ok(picker, "expected a hidden multiple-file input");
+  assert.ok(!picker.includes("accept="), "the picker accepts files regardless of extension");
+});
+
+test("binary attachments use file chips, not image rendering or annotation", () => {
+  assert.ok(app.includes('if (!src || !isSafeImageDataUri(src))'));
+  assert.ok(app.includes('className="message-attachment-file attachment-file-label"'));
+  assert.ok(app.includes('{image && onAnnotate && ('));
+  assert.ok(app.includes('> 0 ? "[Attachment]"'));
+  assert.ok(app.includes('<AttachmentButton onSelectFiles={onSelectAttachmentFiles} />'));
 });
 
 test("attachment button shares the voice button styling", () => {
