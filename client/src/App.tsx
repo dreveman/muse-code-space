@@ -28,7 +28,7 @@ import { CompanionTunedBadge, completeSpotifyOAuthInBrowser, useSpotifyCompanion
 import { availableCompanionDefinitions, companionAssignedElsewhere, isDefaultCompanion, matchesCompanionQuery } from "./companionRoster";
 import { CompanionAvatar, preloadCompanionStill } from "./CompanionAvatar";
 import { isLifecycleMessage } from "../../server/src/transcriptVisibility";
-import { pendingHasArrived } from "./pendingEcho";
+import { pendingEchoAnchor, pendingHasArrived } from "./pendingEcho";
 import { matchesSessionQuery, sessionTaskTitle, formatRelativeTime, groupSessionsByAge, groupSessionsByProject, resolveSelectedId, isSessionActive, sortSessions, type SortMode } from "./sessionList";
 import { questionAnswered, questionSelectionHint, userInputReadiness } from "./userInputCard";
 import { isLiveToTerminalTransition, isStartedListSession, isTurnLiveStatus, shouldEnableSessionDetail, shouldPollSessionDetail, shouldShowConversationLoading } from "./sessionDetailPoll";
@@ -1879,7 +1879,7 @@ export function App() {
   // When the pending prompt was sent: "Sending (…)" counts from here, not
   // from the previous prompt still last in the transcript.
   const [pendingSentAtMs, setPendingSentAtMs] = useState(0);
-  const [pendingEchoAnchor, setPendingEchoAnchor] = useState(0);
+  const [pendingEchoAfterId, setPendingEchoAfterId] = useState(0);
   const [sendingDirection, setSendingDirection] = useState(false);
   const [interrupting, setInterrupting] = useState(false);
   const [contextMenuOpen, setContextMenuOpen] = useState(false);
@@ -2644,7 +2644,7 @@ export function App() {
     followTranscriptRef.current = savedScroll ? savedScroll.follow : true;
     setShowScrollToBottom(savedScroll ? !savedScroll.follow : false);
     setPendingDirection(null);
-    setPendingEchoAnchor(0);
+    setPendingEchoAfterId(0);
     setTakeoverError(null);
     setTakeoverStatus(null);
     setArchiveError(null);
@@ -3218,7 +3218,7 @@ export function App() {
   const queuedDraftHere =
     draftSelected && queuedPrompt?.kind === "draft" && queuedPrompt.draft.id === draft?.id ? queuedPrompt.prompt : null;
   const pendingEcho =
-    pendingDirection !== null && !pendingHasArrived(transcriptEvents, pendingDirection, pendingEchoAnchor)
+    pendingDirection !== null && !pendingHasArrived(transcriptEvents, pendingDirection, pendingEchoAfterId)
       ? pendingDirection
       : null;
   // Waking belongs to the first turn of a task. Sending or admitting another
@@ -3618,10 +3618,10 @@ export function App() {
     // Anchored past older events so a repeated prompt is not cleared by an
     // identical message from earlier in the conversation.
     if (pendingDirection === null) return;
-    if (pendingHasArrived(transcriptEvents, pendingDirection, pendingEchoAnchor)) {
+    if (pendingHasArrived(transcriptEvents, pendingDirection, pendingEchoAfterId)) {
       setPendingDirection(null);
     }
-  }, [pendingDirection, pendingEchoAnchor, transcriptEvents]);
+  }, [pendingDirection, pendingEchoAfterId, transcriptEvents]);
 
   const toggleVoiceInput = () => {
     if (listening) {
@@ -3757,9 +3757,10 @@ export function App() {
     }
     // Echo immediately in the transcript (dimmed); cleared below on failure,
     // or when the prompt lands in the transcript for real on success.
-    // Anchor past current events so an identical older message cannot
-    // clear this echo before the real event arrives.
-    setPendingEchoAnchor(transcriptEvents.length);
+    // Anchor on the newest event id so an identical older message cannot
+    // clear this echo before the real event arrives. An id, not a list
+    // index: the loaded window slides in long transcripts.
+    setPendingEchoAfterId(pendingEchoAnchor(transcriptEvents));
     setPendingDirection(formattedContent);
     setPendingAttachments(submittedAttachments);
     setPendingSentAtMs(Date.now());
@@ -4056,7 +4057,7 @@ export function App() {
         if (queued.kind === "message") {
           const viewing = selectedIdRef.current === queued.sessionId;
           if (viewing) {
-            setPendingEchoAnchor(transcriptEvents.length);
+            setPendingEchoAfterId(pendingEchoAnchor(transcriptEvents));
             setPendingDirection(queued.content);
             setPendingSentAtMs(Date.now());
             setSendingDirection(true);
