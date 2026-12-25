@@ -92,10 +92,25 @@ chmod +x "$RUNTIME/watchdog.sh"
 log "deployed code to $RUNTIME"
 
 # Capture optional proxy env for systemd, Pi, agent shells, and GitHub.
+# Prefer the system environment file over the installer's own environment:
+# agent/exec shells may carry short-lived credentialed proxy URLs that die
+# with the shell session, and capturing those poisons the long-lived pilot
+# (every provider call fails with proxy 407). The system file holds the
+# host's durable proxy configuration; ambient values only fill variables
+# the system file does not set.
 : > "$RUNTIME/proxy.env"
 chmod 600 "$RUNTIME/proxy.env" # proxy URLs may carry credentials
+ETC_ENVIRONMENT="${MUSE_CODE_SPACE_ETC_ENVIRONMENT:-/etc/environment}"
 for v in http_proxy https_proxy HTTP_PROXY HTTPS_PROXY all_proxy ALL_PROXY no_proxy NO_PROXY; do
-  val="${!v:-}"
+  val=""
+  if [ -r "$ETC_ENVIRONMENT" ]; then
+    val="$(sed -n "s/^[[:space:]]*${v}=//p" "$ETC_ENVIRONMENT" | head -n 1)"
+    case "$val" in
+      \"*\") val="${val#\"}"; val="${val%\"}" ;;
+      \'*\') val="${val#\'}"; val="${val%\'}" ;;
+    esac
+  fi
+  [ -n "$val" ] || val="${!v:-}"
   case "$val" in
     ""|*$'\n'*) continue ;;
   esac
