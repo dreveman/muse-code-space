@@ -95,6 +95,40 @@ test("install generates broker session files and leaves ~/.gitconfig byte-identi
   assert.ok(lsRemote.stderr.includes(`127.0.0.1:${brokerPort}/octo/hello.git`), lsRemote.stderr);
 });
 
+test("proxy capture prefers the system environment file over ambient session credentials", async () => {
+  const home = mkdtempSync(join(tmpdir(), "mcs-install-proxy-"));
+  const etcEnvironment = join(home, "etc-environment");
+  writeFileSync(etcEnvironment, 'https_proxy=http://durable-proxy:3128\nHTTPS_PROXY=http://durable-proxy:3128\nNO_PROXY="localhost,127.0.0.1"\n');
+  const freePort = async () => {
+    const s = createServer();
+    await new Promise((r) => s.listen(0, "127.0.0.1", r));
+    const p = s.address().port;
+    await new Promise((r) => s.close(r));
+    return String(p);
+  };
+  const env = { ...process.env, HOME: home,
+    PATH: `${join(process.execPath, "..")}:/usr/bin:/bin`,
+    MUSE_CODE_SPACE_PILOT_PORT: await freePort(),
+    MUSE_CODE_SPACE_GITHUB_BROKER_PORT: await freePort(), MUSE_CODE_SPACE_PI_BIN: "/bin/true",
+    MUSE_CODE_SPACE_ETC_ENVIRONMENT: etcEnvironment,
+    // Ambient shell carries short-lived credentialed URLs; only http_proxy
+    // is absent from the system file, so only it may be captured ambiently.
+    https_proxy: "http://session:secret@ephemeral-proxy:3128",
+    HTTPS_PROXY: "http://session:secret@ephemeral-proxy:3128",
+    http_proxy: "http://ambient-only:3128", HTTP_PROXY: "",
+    all_proxy: "", ALL_PROXY: "", no_proxy: "", NO_PROXY: "ambient-no-proxy" };
+  const result = spawnSync("bash", [new URL("./install.sh", import.meta.url).pathname, "--no-enable", "--no-cron"],
+    { env, encoding: "utf8", timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr + result.stdout);
+  const proxyEnv = readFileSync(join(home, "workspace", "muse-code-space-pilot", "proxy.env"), "utf8");
+  assert.ok(proxyEnv.includes("https_proxy=http://durable-proxy:3128"), proxyEnv);
+  assert.ok(!proxyEnv.includes("secret") && !proxyEnv.includes("ephemeral-proxy"),
+    "ambient session credentials must not be captured when the system file sets the variable");
+  assert.ok(proxyEnv.includes("http_proxy=http://ambient-only:3128"),
+    "ambient values still fill variables the system file does not set");
+  assert.ok(proxyEnv.includes("NO_PROXY=localhost,127.0.0.1"), "system file quotes are stripped");
+});
+
 test("fresh installer refuses another process's pilot port before creating runtime state", async () => {
   const listener = createServer();
   await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
